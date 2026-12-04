@@ -631,6 +631,7 @@ pub struct Printer {
     next_mcu_message_handler_id: AtomicU64,
     mcu_message_handlers: Mutex<HashMap<u64, McuMessageHandlerEntry>>,
     mcu_analog_in_handlers: Mutex<HashMap<(String, u8), McuAnalogInHandlerEntry>>,
+    component_mcu_analog_in_handlers: Mutex<HashMap<String, HashSet<u64>>>,
     component_mcu_message_handlers: Mutex<HashMap<String, HashSet<u64>>>,
     component_gcode: Mutex<HashMap<String, HashSet<String>>>,
     gcode: Mutex<GCodeDispatcher>,
@@ -673,6 +674,7 @@ impl Printer {
             next_mcu_message_handler_id: AtomicU64::new(1),
             mcu_message_handlers: Mutex::new(HashMap::new()),
             mcu_analog_in_handlers: Mutex::new(HashMap::new()),
+            component_mcu_analog_in_handlers: Mutex::new(HashMap::new()),
             component_mcu_message_handlers: Mutex::new(HashMap::new()),
             component_gcode: Mutex::new(HashMap::new()),
             gcode: Mutex::new(GCodeDispatcher::new()),
@@ -2684,36 +2686,59 @@ impl Printer {
     }
 
     fn remove_component_mcu_message_handlers(&self, component: &str) -> bool {
-        let ids = self.component_mcu_message_handlers
+        let message_ids = self.component_mcu_message_handlers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(component);
-        let Some(ids) = ids else {
-            return false;
-        };
-        let mut handlers = self.mcu_message_handlers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for id in &ids {
-            handlers.remove(id);
+            .remove(component)
+            .unwrap_or_default();
+        if !message_ids.is_empty() {
+            let mut handlers = self.mcu_message_handlers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for id in &message_ids {
+                handlers.remove(id);
+            }
         }
-        !ids.is_empty()
+
+        let analog_ids = self.component_mcu_analog_in_handlers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(component)
+            .unwrap_or_default();
+        if !analog_ids.is_empty() {
+            let mut handlers = self.mcu_analog_in_handlers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            handlers.retain(|_, entry| !analog_ids.contains(&entry.id));
+        }
+        !message_ids.is_empty() || !analog_ids.is_empty()
     }
 
     fn clear_component_mcu_message_handlers(&self) {
-        let owned = std::mem::take(
+        let owned_messages = std::mem::take(
             &mut *self.component_mcu_message_handlers
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         );
-        if owned.is_empty() {
-            return;
+        if !owned_messages.is_empty() {
+            let mut handlers = self.mcu_message_handlers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for id in owned_messages.values().flatten() {
+                handlers.remove(id);
+            }
         }
-        let mut handlers = self.mcu_message_handlers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for id in owned.values().flatten() {
-            handlers.remove(id);
+        let owned_analog = std::mem::take(
+            &mut *self.component_mcu_analog_in_handlers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        );
+        if !owned_analog.is_empty() {
+            let ids: HashSet<_> = owned_analog.values().flatten().copied().collect();
+            self.mcu_analog_in_handlers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|_, entry| !ids.contains(&entry.id));
         }
     }
 
@@ -2768,6 +2793,36 @@ impl Printer {
             max_accumulated_value,
             handler: Arc::new(handler),
         });
+        Ok(id)
+    }
+
+    /// Register a typed ADC subscription owned by a component. It is removed
+    /// automatically when component initialization rolls back or it is unloaded.
+    pub fn register_component_mcu_analog_in_handler<F>(
+        &self,
+        component: &str,
+        mcu: &str,
+        oid: u8,
+        report_clock: u32,
+        max_accumulated_value: u16,
+        handler: F,
+    ) -> Result<u64, PrinterError>
+    where
+        F: Fn(&McuAnalogInReport, &[McuAnalogInReading]) + Send + Sync + 'static,
+    {
+        let component = component.trim();
+        if component.is_empty() {
+            return Err(PrinterError::EmptyComponentName);
+        }
+        let id = self.register_mcu_analog_in_handler(
+            mcu, oid, report_clock, max_accumulated_value, handler,
+        )?;
+        self.component_mcu_analog_in_handlers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(component.to_owned())
+            .or_default()
+            .insert(id);
         Ok(id)
     }
 
