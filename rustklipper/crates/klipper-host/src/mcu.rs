@@ -23,6 +23,10 @@ pub enum McuRegistryError {
     SessionOperation { name: String, message: String },
     #[error("MCU '{name}' has no installed identify dictionary")]
     DictionaryNotInstalled { name: String },
+    #[error("MCU '{name}' identify dictionary does not define constant '{constant}'")]
+    MissingIdentifyConstant { name: String, constant: String },
+    #[error("MCU '{name}' identify constant '{constant}' is not a valid integer: '{value}'")]
+    InvalidIdentifyConstant { name: String, constant: String, value: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -435,6 +439,61 @@ impl McuRegistry {
 
     pub fn is_disconnected(&self, name: &str) -> Option<bool> {
         self.with_session(name, |session| session.is_disconnected())
+    }
+
+    /// Read an integer constant from this MCU's installed identify dictionary.
+    ///
+    /// Constants are firmware-specific; the lookup is always performed against
+    /// the dictionary owned by the named live session, never another MCU's data.
+    pub fn identify_constant_i64(
+        &self,
+        name: &str,
+        constant: &str,
+    ) -> Result<i64, McuRegistryError> {
+        let name = normalize_mcu_name(name.to_owned())?;
+        let constant = constant.trim();
+        if constant.is_empty() {
+            return Err(McuRegistryError::MissingIdentifyConstant {
+                name,
+                constant: constant.to_owned(),
+            });
+        }
+        let result = self.with_session(&name, |session| {
+            let dictionary = session.identify_dictionary()
+                .ok_or_else(|| McuRegistryError::DictionaryNotInstalled { name: name.clone() })?;
+            let value = dictionary.constant(constant).ok_or_else(|| {
+                McuRegistryError::MissingIdentifyConstant {
+                    name: name.clone(),
+                    constant: constant.to_owned(),
+                }
+            })?;
+            value.parse::<i64>().map_err(|_| {
+                McuRegistryError::InvalidIdentifyConstant {
+                    name: name.clone(),
+                    constant: constant.to_owned(),
+                    value: value.to_owned(),
+                }
+            })
+        });
+        match result {
+            Some(result) => result,
+            None => Err(McuRegistryError::SessionNotFound { name }),
+        }
+    }
+
+    /// Read an unsigned 16-bit firmware constant, rejecting negative or
+    /// out-of-range values instead of silently truncating them.
+    pub fn identify_constant_u16(
+        &self,
+        name: &str,
+        constant: &str,
+    ) -> Result<u16, McuRegistryError> {
+        let value = self.identify_constant_i64(name, constant)?;
+        u16::try_from(value).map_err(|_| McuRegistryError::InvalidIdentifyConstant {
+            name: normalize_mcu_name(name.to_owned()).unwrap_or_else(|_| name.trim().to_owned()),
+            constant: constant.trim().to_owned(),
+            value: value.to_string(),
+        })
     }
 
     /// Start the bootstrap identify exchange for one registered MCU.
