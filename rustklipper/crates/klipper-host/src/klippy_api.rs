@@ -1152,7 +1152,6 @@ mod tests {
     fn printer_info_includes_portable_start_arguments_and_host_metadata() {
         let printer = std::sync::Arc::new(crate::Printer::new());
         printer.set_ready();
-        printer.set_state_message("Printer is ready");
         let dispatcher = KlippyApiDispatcher::new();
         dispatcher.register_printer_info_with_start_args(
             printer,
