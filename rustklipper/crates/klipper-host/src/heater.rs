@@ -141,7 +141,7 @@ pub enum HeaterRuntimeError {
     #[error("heater sensor fault: {source}; failed to queue safe-off output: {output_error}")]
     SensorFault {
         source: HeaterError,
-        output_error: McuRegistryError,
+        output_error: String,
     },
 }
 
@@ -368,7 +368,7 @@ impl HeaterController {
                     Ok(()) => Err(HeaterRuntimeError::Control(error)),
                     Err(output_error) => Err(HeaterRuntimeError::SensorFault {
                         source: error,
-                        output_error,
+                        output_error: output_error.to_string(),
                     }),
                 }
             }
