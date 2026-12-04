@@ -1853,7 +1853,7 @@ impl Printer {
         self.gcode_dispatcher().registered_commands()
     }
 
-    /// Return help text for commands currently active for this printer state.
+    /// Return help text for all registered commands, independent of printer readiness.
     pub fn gcode_help(&self) -> HashMap<String, String> {
         self.gcode_dispatcher().command_help()
     }
