@@ -947,7 +947,7 @@ mod tests {
             .register_command("bad_name", false, None, |_| Ok(Vec::new()))
             .is_err());
         dispatcher
-             .register_command("TEST_DUPLICATE", true, None, |_| Ok(Vec::new()))
+            .register_command("TEST_DUPLICATE", true, None, |_| Ok(Vec::new()))
             .unwrap();
         assert!(dispatcher
             .register_command("TEST_DUPLICATE", false, None, |_| Ok(Vec::new()))
