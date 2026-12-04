@@ -1104,7 +1104,8 @@ mod tests {
             "list_endpoints",
             "objects/list",
             "objects/query",
-            "objects/subscribe"
+            "objects/subscribe",
+            "register_remote_method"
         ]));
     }
 
@@ -1133,7 +1134,7 @@ mod tests {
         dispatcher.register("info", |_| Ok(json!({"state":"ready"}))).unwrap();
         let response = dispatcher.dispatch_value(json!({"id":9,"method":"info","params":{}})).unwrap();
         assert_eq!(response, json!({"id":9,"result":{"state":"ready"}}));
-        assert_eq!(dispatcher.method_names(), vec!["gcode/subscribe_output", "info"]);
+        assert_eq!(dispatcher.method_names(), vec!["gcode/subscribe_output", "info", "register_remote_method"]);
     }
 
     #[test]
