@@ -4,7 +4,11 @@
 //! firmware-provided identify dictionary codec.
 
 pub mod dictionary;
-pub use dictionary::{decode_identify_response, encode_identify_request, DictionaryError, IdentifyAssembler, IdentifyChunk, IdentifyDictionary, MessageKind, IDENTIFY_CHUNK_SIZE, MAX_IDENTIFY_COMPRESSED_BYTES, MAX_IDENTIFY_JSON_BYTES};
+pub use dictionary::{
+    decode_identify_response, encode_identify_request, DictionaryError, IdentifyAssembler,
+    IdentifyChunk, IdentifyDictionary, MessageKind, IDENTIFY_CHUNK_SIZE,
+    MAX_IDENTIFY_COMPRESSED_BYTES, MAX_IDENTIFY_JSON_BYTES,
+};
 
 use thiserror::Error;
 
