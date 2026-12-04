@@ -2920,10 +2920,13 @@ mod tests {
             ).unwrap(),
             int_default
         );
-        let float_default = ConfigList::Values(vec![f64::NAN]);
-        assert!(config.get_f64_lists_recursive_default(
-            "probe", "absent", Some(float_default), &[','], Some(2)
-        ).unwrap().eq(&ConfigList::Values(vec![f64::NAN])) == false);
+        let float_default = config.get_f64_lists_recursive_default(
+            "probe", "absent", Some(ConfigList::Values(vec![f64::NAN])), &[','], Some(2)
+        ).unwrap();
+        match float_default {
+            ConfigList::Values(values) => assert!(values[0].is_nan()),
+            ConfigList::Nested(_) => panic!("expected default leaf list"),
+        }
 
         let tracker = ConfigUsageTracker::new();
         let section = tracker.track_section(config.section("probe").unwrap());
