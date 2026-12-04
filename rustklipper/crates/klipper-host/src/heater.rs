@@ -194,6 +194,17 @@ pub struct VerifyHeaterConfig {
     pub hysteresis: f64,
 }
 
+impl Default for VerifyHeaterConfig {
+    fn default() -> Self {
+        Self {
+            max_error: 120.0,
+            check_gain_time: 20.0,
+            heating_gain: 2.0,
+            hysteresis: 5.0,
+        }
+    }
+}
+
 impl VerifyHeaterConfig {
     pub fn validate(self) -> Result<Self, VerifyHeaterError> {
         if !self.max_error.is_finite() || self.max_error <= 0.0
@@ -839,6 +850,16 @@ mod tests {
             pwm: HeaterPwmKind::Software { cycle_ticks: 800 },
         });
         assert!(HeaterOutputPin::from_builder("mcu", 17, &builder, "missing").is_none());
+    }
+
+    #[test]
+    fn verify_heater_defaults_match_klipper_safety_parameters() {
+        assert_eq!(VerifyHeaterConfig::default(), VerifyHeaterConfig {
+            max_error: 120.0,
+            check_gain_time: 20.0,
+            heating_gain: 2.0,
+            hysteresis: 5.0,
+        });
     }
 
     #[test]
