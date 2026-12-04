@@ -8,6 +8,8 @@
 pub mod klippy_api;
 pub mod mcu;
 pub mod mcu_config;
+pub mod temperature;
+pub use temperature::{TemperatureError, TemperatureTable, Thermistor};
 pub use mcu_config::{HostMcuConfigBuilder, McuAnalogInConfig, McuObjectConfigError, MAX_MCU_SCHEDULE_TICKS};
 pub use mcu::{McuAnalogInDecodeError, McuAnalogInReport, McuAnalogInSample, McuPollBatch, McuPollError, McuRegistry, McuRegistryError, McuSessionEvent};
 pub use klipper_transport::McuStartupStage;
