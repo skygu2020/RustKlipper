@@ -471,6 +471,50 @@ impl ConfigDocument {
             section, option, &mut parser)
     }
 
+    /// Parse arbitrarily nested integer lists with per-leaf count validation.
+    pub fn get_i64_lists_recursive(
+        &self, section: &str, option: &str, separators: &[char], count: Option<usize>,
+    ) -> Result<ConfigList<i64>, ConfigValueError> {
+        self.get_lists_recursive(section, option, separators, count, |value| {
+            value.parse::<i64>().map_err(|error| error.to_string())
+        })
+    }
+
+    /// Parse arbitrarily nested finite floating-point lists.
+    pub fn get_f64_lists_recursive(
+        &self, section: &str, option: &str, separators: &[char], count: Option<usize>,
+    ) -> Result<ConfigList<f64>, ConfigValueError> {
+        self.get_lists_recursive(section, option, separators, count, |value| {
+            let parsed = value.parse::<f64>().map_err(|error| error.to_string())?;
+            if !parsed.is_finite() { return Err("non-finite float".to_owned()); }
+            Ok(parsed)
+        })
+    }
+
+    pub fn get_i64_lists_recursive_default(
+        &self, section: &str, option: &str, default: Option<ConfigList<i64>>,
+        separators: &[char], count: Option<usize>,
+    ) -> Result<ConfigList<i64>, ConfigValueError> {
+        if self.get(section, option).is_none() {
+            return default.ok_or_else(|| ConfigValueError::Missing {
+                section: section.to_owned(), option: option.to_owned(),
+            });
+        }
+        self.get_i64_lists_recursive(section, option, separators, count)
+    }
+
+    pub fn get_f64_lists_recursive_default(
+        &self, section: &str, option: &str, default: Option<ConfigList<f64>>,
+        separators: &[char], count: Option<usize>,
+    ) -> Result<ConfigList<f64>, ConfigValueError> {
+        if self.get(section, option).is_none() {
+            return default.ok_or_else(|| ConfigValueError::Missing {
+                section: section.to_owned(), option: option.to_owned(),
+            });
+        }
+        self.get_f64_lists_recursive(section, option, separators, count)
+    }
+
     pub fn get_i64_lists(
         &self, section: &str, option: &str, separators: (char, char), count: Option<usize>,
     ) -> Result<Vec<Vec<i64>>, ConfigValueError> {
@@ -1045,6 +1089,24 @@ impl<'a> TrackedConfigSection<'a> {
             &self.section.name, option, &mut parser)
     }
 
+    pub fn get_i64_lists_recursive(
+        &self, option: &str, separators: &[char], count: Option<usize>,
+    ) -> Result<ConfigList<i64>, ConfigValueError> {
+        self.get_lists_recursive(option, separators, count, |value| {
+            value.parse::<i64>().map_err(|error| error.to_string())
+        })
+    }
+
+    pub fn get_f64_lists_recursive(
+        &self, option: &str, separators: &[char], count: Option<usize>,
+    ) -> Result<ConfigList<f64>, ConfigValueError> {
+        self.get_lists_recursive(option, separators, count, |value| {
+            let parsed = value.parse::<f64>().map_err(|error| error.to_string())?;
+            if !parsed.is_finite() { return Err("non-finite float".to_owned()); }
+            Ok(parsed)
+        })
+    }
+
     /// Defaults bypass parsing and count validation, matching Klipper's wrapper.
     pub fn get_lists_recursive_with_default<T, F>(&self, option: &str,
         default: Option<ConfigList<T>>, separators: &[char], count: Option<usize>,
@@ -1058,6 +1120,36 @@ impl<'a> TrackedConfigSection<'a> {
             return Err(ConfigValueError::Missing { section: self.section.name.clone(), option: option.to_owned() });
         }
         self.get_lists_recursive(option, separators, count, &mut parser)
+    }
+
+    pub fn get_i64_lists_recursive_with_default(
+        &self, option: &str, default: Option<ConfigList<i64>>,
+        separators: &[char], count: Option<usize>,
+    ) -> Result<ConfigList<i64>, ConfigValueError> {
+        if self.section.get(option).is_none() {
+            return default.map(|value| {
+                self.tracker.mark_used(&self.section.name, option);
+                value
+            }).ok_or_else(|| ConfigValueError::Missing {
+                section: self.section.name.clone(), option: option.to_owned(),
+            });
+        }
+        self.get_i64_lists_recursive(option, separators, count)
+    }
+
+    pub fn get_f64_lists_recursive_with_default(
+        &self, option: &str, default: Option<ConfigList<f64>>,
+        separators: &[char], count: Option<usize>,
+    ) -> Result<ConfigList<f64>, ConfigValueError> {
+        if self.section.get(option).is_none() {
+            return default.map(|value| {
+                self.tracker.mark_used(&self.section.name, option);
+                value
+            }).ok_or_else(|| ConfigValueError::Missing {
+                section: self.section.name.clone(), option: option.to_owned(),
+            });
+        }
+        self.get_f64_lists_recursive(option, separators, count)
     }
 
     pub fn get_i64_lists(
