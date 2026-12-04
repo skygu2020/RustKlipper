@@ -2662,7 +2662,7 @@ mod tests {
         let config = ConfigDocument::parse("[probe]\nvalue = 1.5\nedge = 2.0\n").unwrap();
         assert_eq!(config.get_f64_constrained("probe", "value", None, Some(1.0), Some(2.0), Some(1.2), Some(1.8)).unwrap(), 1.5);
         assert!(matches!(config.get_f64_constrained("probe", "edge", None, None, None, None, Some(2.0)), Err(ConfigValueError::Invalid { .. })));
-        assert_eq!(config.get_f64_constrained("probe", "value", Some(9.0), None, None, Some(9.0), None).unwrap(), 9.0);
+        assert_eq!(config.get_f64_constrained("probe", "missing", Some(9.0), None, None, Some(9.0), None).unwrap(), 9.0);
     }
 
     #[test]
