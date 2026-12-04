@@ -538,6 +538,33 @@ mod tests {
     }
 
     #[test]
+    fn pwm_runtime_metadata_tracks_hardware_and_software_output_modes() {
+        let mut builder = HostMcuConfigBuilder::default();
+        let hardware_oid = builder.add_hardware_pwm_out(
+            "hotend_pwm", "PA0", 400, 0, 0, 0, 0,
+        ).unwrap();
+        let software_oid = builder.add_software_pwm_out(
+            "bed_pwm", "PA1", 800, 0, false, 0, 0,
+        ).unwrap();
+
+        assert_eq!(
+            builder.pwm_out_config("hotend_pwm"),
+            Some(McuPwmOutConfig {
+                oid: hardware_oid,
+                kind: McuPwmOutKind::Hardware { cycle_ticks: 400 },
+            }),
+        );
+        assert_eq!(
+            builder.pwm_out_config("bed_pwm"),
+            Some(McuPwmOutConfig {
+                oid: software_oid,
+                kind: McuPwmOutKind::Software { cycle_ticks: 800 },
+            }),
+        );
+        assert_eq!(builder.pwm_out_config("unknown"), None);
+    }
+
+    #[test]
     fn software_pwm_rejects_invalid_pulse_and_unsafe_watchdog_values_transactionally() {
         let mut builder = HostMcuConfigBuilder::new(true);
         assert!(matches!(builder.add_software_pwm_out("bad_pulse", "PA0", 100, 101, false, 0, 0), Err(McuObjectConfigError::InvalidPwmOnTicks { .. })));
@@ -576,6 +603,25 @@ mod tests {
         assert_eq!(current.analog_in_config("temperature_sensor"), None);
         assert_eq!(current.oid("temperature_sensor"), None);
         assert_eq!(current.oid("fan"), Some(1));
+    }
+
+    #[test]
+    fn pwm_runtime_metadata_is_removed_with_component_contributions() {
+        let baseline = HostMcuConfigBuilder::default();
+        let mut after = baseline.clone();
+        after.add_hardware_pwm_out("heater", "PA0", 400, 0, 0, 0, 0).unwrap();
+        let mut current = after.clone();
+        current.add_software_pwm_out("fan", "PA1", 800, 0, false, 0, 0).unwrap();
+
+        current.remove_contributions_between(&baseline, &after);
+        assert_eq!(current.pwm_out_config("heater"), None);
+        assert_eq!(
+            current.pwm_out_config("fan"),
+            Some(McuPwmOutConfig {
+                oid: 1,
+                kind: McuPwmOutKind::Software { cycle_ticks: 800 },
+            }),
+        );
     }
 
     #[test]
