@@ -2361,7 +2361,7 @@ impl Printer {
     pub fn remove_mcu_session(
         &self,
         name: &str,
-    ) -> Option<std::sync::Arc<parking_lot::Mutex<klipper_transport::ReliableSerialSession>>> {
+    ) -> Option<std::sync::Arc<std::sync::Mutex<klipper_transport::ReliableSerialSession>>> {
         let normalized = name.trim();
         if normalized.is_empty() {
             return None;
@@ -2591,9 +2591,6 @@ impl Printer {
             };
         }
         let mcus = self.poll_mcus();
-        for error in mcus.errors.iter().filter(|error| error.disconnected) {
-            self.clear_mcu_startup_for(&error.mcu);
-        }
         let mut mcu_startup_errors = self.start_clock_calibration_for_identified_mcus(&mcus.events);
         mcu_startup_errors.extend(self.advance_mcu_clock_startups());
         let (config_errors, mcu_configured) = self.advance_mcu_config_startups();
