@@ -996,16 +996,15 @@ mod tests {
         let observed_stop = stop.clone();
         let observed_count = callback_count.clone();
 
-        reactor.register_timer(
-            Duration::ZERO,
-            Some(Duration::from_millis(1)),
-            move || {
-                let count = observed_count.fetch_add(1, Ordering::SeqCst) + 1;
-                if count == 3 {
-                    observed_stop.store(true, Ordering::SeqCst);
-                }
-            },
-        ).unwrap();
+        reactor.register_timer_at(Instant::now(), move |eventtime| {
+            let count = observed_count.fetch_add(1, Ordering::SeqCst) + 1;
+            if count == 3 {
+                observed_stop.store(true, Ordering::SeqCst);
+                None
+            } else {
+                Some(eventtime + Duration::from_millis(1))
+            }
+        });
 
         let dispatched = reactor.run_until(
             || stop.load(Ordering::SeqCst),
