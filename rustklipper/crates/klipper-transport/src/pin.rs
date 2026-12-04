@@ -197,6 +197,20 @@ impl PinResolver {
         Ok(output)
     }
 
+    /// Restore declarations that existed in `baseline` and discard declarations
+    /// added or changed since it. This is used to roll back one serialized
+    /// component-registration transaction without replacing the whole resolver.
+    pub fn rollback_declarations_since(&mut self, baseline: &Self) {
+        self.aliases.retain(|name, _| baseline.aliases.contains_key(name));
+        for (name, target) in &baseline.aliases {
+            self.aliases.insert(name.clone(), target.clone());
+        }
+        self.reserved.retain(|pin, _| baseline.reserved.contains_key(pin));
+        for (pin, owner) in &baseline.reserved {
+            self.reserved.insert(pin.clone(), owner.clone());
+        }
+    }
+
     pub fn aliases(&self) -> &BTreeMap<String, String> { &self.aliases }
     pub fn reserved(&self) -> &BTreeMap<String, String> { &self.reserved }
 }
@@ -204,6 +218,34 @@ impl PinResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_declarations_restores_baseline_without_removing_unrelated_baseline_entries() {
+        let mut resolver = PinResolver::new(true);
+        resolver.alias_pin("LED", "PA1").unwrap();
+        resolver.reserve_pin("PA2", "serial").unwrap();
+        let baseline = resolver.clone();
+
+        resolver.alias_pin("STATUS", "PA1").unwrap();
+        resolver.reserve_pin("PA3", "spi").unwrap();
+        resolver.rollback_declarations_since(&baseline);
+
+        assert_eq!(resolver.aliases(), baseline.aliases());
+        assert_eq!(resolver.reserved(), baseline.reserved());
+    }
+
+    #[test]
+    fn rollback_declarations_restores_alias_and_reservation_values_changed_by_aliasing() {
+        let mut resolver = PinResolver::new(true);
+        resolver.reserve_pin("LED", "status_led").unwrap();
+        let baseline = resolver.clone();
+
+        resolver.alias_pin("LED", "PA1").unwrap();
+        resolver.rollback_declarations_since(&baseline);
+
+        assert_eq!(resolver.aliases(), baseline.aliases());
+        assert_eq!(resolver.reserved(), baseline.reserved());
+    }
 
     #[test]
     fn aliases_rewrite_pin_fields_and_keep_prefixes() {
