@@ -25,8 +25,6 @@ pub enum KlippyApiCodecError {
     EmptyMethod,
     #[error("Klippy API request params must be a JSON object")]
     ExpectedParamsObject,
-    #[error("Klippy API request id must be a string, number, or null")]
-    InvalidId,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,11 +43,6 @@ impl KlippyApiRequest {
             return Err(KlippyApiCodecError::EmptyMethod);
         }
         let id = object.get("id").cloned();
-        if id.as_ref().is_some_and(|id| {
-            !id.is_null() && !id.is_string() && !id.is_number()
-        }) {
-            return Err(KlippyApiCodecError::InvalidId);
-        }
         let params = match object.get("params") {
             None => Value::Object(Map::new()),
             Some(Value::Object(params)) => Value::Object(params.clone()),
@@ -471,9 +464,9 @@ impl KlippyApiDispatcher {
     /// but intentionally produce no response, matching Moonruster's client.
     pub fn dispatch_value(&self, value: Value) -> Option<Value> {
         let id = value.as_object().and_then(|object| object.get("id")).cloned();
-        let response_id = id.as_ref().filter(|id| {
-            id.is_null() || id.is_string() || id.is_number()
-        }).cloned().unwrap_or(Value::Null);
+        // Klipper documents request ids as arbitrary JSON values, not only
+        // JSON-RPC scalar ids. Preserve the exact value in error responses.
+        let response_id = id.clone().unwrap_or(Value::Null);
         let request = match KlippyApiRequest::from_value(value) {
             Ok(request) => request,
             Err(error) => {
@@ -852,30 +845,36 @@ mod tests {
     }
 
     #[test]
-    fn rejects_request_ids_outside_json_rpc_scalar_types() {
+    fn accepts_arbitrary_json_request_ids() {
         for id in [
+            json!("client-1"),
+            json!(42),
+            json!(1.5),
             json!(true),
             json!(false),
             json!([]),
-            json!({ "nested": 1 }),
+            json!([1, "two"]),
+            json!({"nested": 1}),
+            Value::Null,
         ] {
-            let error = KlippyApiRequest::from_value(json!({
+            let request = KlippyApiRequest::from_value(json!({
                 "id": id,
                 "method": "info"
-            })).unwrap_err();
-            assert_eq!(error, KlippyApiCodecError::InvalidId);
+            })).unwrap();
+            assert_eq!(request.id, Some(id));
         }
     }
 
     #[test]
-    fn invalid_request_ids_are_normalized_to_null_in_error_responses() {
+    fn arbitrary_json_request_ids_are_preserved_in_error_responses() {
         let dispatcher = KlippyApiDispatcher::new();
         for id in [json!(true), json!([]), json!({"nested": 1})] {
             let response = dispatcher.dispatch_value(json!({
                 "id": id,
-                "method": "info"
+                "method": "info",
+                "params": []
             })).unwrap();
-            assert_eq!(response["id"], Value::Null);
+            assert_eq!(response["id"], id);
             assert_eq!(response["error"]["code"], json!(-32600));
         }
     }
