@@ -457,6 +457,20 @@ impl ConfigDocument {
         Ok(result)
     }
 
+    /// Parse lists with any number of nesting levels; separators are ordered inner-to-outer.
+    pub fn get_lists_recursive<T, F>(&self, section: &str, option: &str,
+        separators: &[char], count: Option<usize>, mut parser: F)
+        -> Result<ConfigList<T>, ConfigValueError>
+    where F: FnMut(&str) -> Result<T, String> {
+        let raw = self.get_required(section, option)?;
+        if separators.is_empty() { return Err(ConfigValueError::Invalid {
+            section: section.to_owned(), option: option.to_owned(), value: raw.to_owned(),
+            expected: "at least one list separator",
+        }); }
+        parse_recursive_lists(raw, separators, separators.len() - 1, count,
+            section, option, &mut parser)
+    }
+
     pub fn get_i64_lists(
         &self, section: &str, option: &str, separators: (char, char), count: Option<usize>,
     ) -> Result<Vec<Vec<i64>>, ConfigValueError> {
@@ -772,6 +786,36 @@ pub enum ConfigValueError {
     ElementCount { section: String, option: String, expected: usize, actual: usize },
 }
 
+/// Recursive representation of Klipper's `getlists()` result.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigList<T> { Values(Vec<T>), Nested(Vec<ConfigList<T>>) }
+
+fn parse_recursive_lists<T, F>(raw: &str, separators: &[char], level: usize,
+    count: Option<usize>, section: &str, option: &str, parser: &mut F)
+    -> Result<ConfigList<T>, ConfigValueError>
+where F: FnMut(&str) -> Result<T, String> {
+    if level == 0 {
+        let parts: Vec<&str> = if raw.trim().is_empty() { Vec::new() }
+            else { raw.split(separators[0]).map(str::trim).collect() };
+        if let Some(expected) = count {
+            if parts.len() != expected { return Err(ConfigValueError::ElementCount {
+                section: section.to_owned(), option: option.to_owned(), expected, actual: parts.len(),
+            }); }
+        }
+        let values = parts.into_iter().map(|part| parser(part).map_err(|_| ConfigValueError::Invalid {
+            section: section.to_owned(), option: option.to_owned(), value: part.to_owned(),
+            expected: "nested list element",
+        })).collect::<Result<Vec<_>, _>>()?;
+        return Ok(ConfigList::Values(values));
+    }
+    let mut groups = Vec::new();
+    for part in raw.split(separators[level]).filter(|part| !part.is_empty()) {
+        groups.push(parse_recursive_lists(part, separators, level - 1, count,
+            section, option, parser)?);
+    }
+    Ok(ConfigList::Nested(groups))
+}
+
 /// Tracks which configuration options were consumed by host components.
 #[derive(Debug, Default)]
 pub struct ConfigUsageTracker {
@@ -966,6 +1010,34 @@ impl<'a> TrackedConfigSection<'a> {
             result.push(values);
         }
         Ok(result)
+    }
+
+    /// Parse arbitrarily nested lists and record the option read.
+    pub fn get_lists_recursive<T, F>(&self, option: &str, separators: &[char],
+        count: Option<usize>, mut parser: F) -> Result<ConfigList<T>, ConfigValueError>
+    where F: FnMut(&str) -> Result<T, String> {
+        let raw = self.get_required(option)?;
+        if separators.is_empty() { return Err(ConfigValueError::Invalid {
+            section: self.section.name.clone(), option: option.to_owned(), value: raw.to_owned(),
+            expected: "at least one list separator",
+        }); }
+        parse_recursive_lists(raw, separators, separators.len() - 1, count,
+            &self.section.name, option, &mut parser)
+    }
+
+    /// Defaults bypass parsing and count validation, matching Klipper's wrapper.
+    pub fn get_lists_recursive_with_default<T, F>(&self, option: &str,
+        default: Option<ConfigList<T>>, separators: &[char], count: Option<usize>,
+        mut parser: F) -> Result<ConfigList<T>, ConfigValueError>
+    where F: FnMut(&str) -> Result<T, String> {
+        if self.section.get(option).is_none() {
+            if let Some(value) = default {
+                self.tracker.mark_used(&self.section.name, option);
+                return Ok(value);
+            }
+            return Err(ConfigValueError::Missing { section: self.section.name.clone(), option: option.to_owned() });
+        }
+        self.get_lists_recursive(option, separators, count, &mut parser)
     }
 
     pub fn get_i64_lists(
@@ -2654,6 +2726,37 @@ mod tests {
         let section = tracker.track_section(config.section("probe").unwrap());
         assert_eq!(section.get_i64_lists("values", (';', ','), Some(2)).unwrap(),
             vec![vec![1, 2], vec![3, 4]]);
+        assert!(tracker.unused_options(&config).is_empty());
+    }
+
+    #[test]
+    fn recursive_lists_match_upstream_nesting_empty_group_and_count_semantics() {
+        let config = ConfigDocument::parse("[probe]\nvalues = 1, 2; 3, 4;; 5, 6\ntriple = 1|2,3;4|5,6\nempty =\n").unwrap();
+        assert_eq!(config.get_lists_recursive("probe", "values", &[',', ';'], Some(2),
+            |v| v.parse::<i32>().map_err(|e| e.to_string())).unwrap(), ConfigList::Nested(vec![
+                ConfigList::Values(vec![1, 2]), ConfigList::Values(vec![3, 4]), ConfigList::Values(vec![5, 6]) ]));
+        assert_eq!(config.get_lists_recursive("probe", "triple", &[',', '|', ';'], Some(2),
+            |v| v.parse::<i32>().map_err(|e| e.to_string())).unwrap(), ConfigList::Nested(vec![
+                ConfigList::Nested(vec![ConfigList::Values(vec![1]), ConfigList::Values(vec![2, 3])]),
+                ConfigList::Nested(vec![ConfigList::Values(vec![4]), ConfigList::Values(vec![5, 6])]) ]));
+        assert_eq!(config.get_lists_recursive("probe", "empty", &[',', ';'], Some(0),
+            |v| v.parse::<i32>().map_err(|e| e.to_string())).unwrap(), ConfigList::Nested(vec![]));
+        assert!(matches!(config.get_lists_recursive("probe", "values", &[',', ';'], Some(3),
+            |v| v.parse::<i32>().map_err(|e| e.to_string())), Err(ConfigValueError::ElementCount { expected: 3, actual: 2, .. })));
+        assert!(matches!(config.get_lists_recursive("probe", "values", &[], None,
+            |v| Ok(v.to_owned())), Err(ConfigValueError::Invalid { .. })));
+    }
+
+    #[test]
+    fn tracked_recursive_lists_record_reads_and_default_usage() {
+        let config = ConfigDocument::parse("[probe]\nvalues = 1, 2; 3, 4\n").unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let section = tracker.track_section(config.section("probe").unwrap());
+        assert_eq!(section.get_lists_recursive("values", &[',', ';'], Some(2),
+            |v| v.parse::<i64>().map_err(|e| e.to_string())).unwrap(), ConfigList::Nested(vec![
+                ConfigList::Values(vec![1, 2]), ConfigList::Values(vec![3, 4]) ]));
+        assert_eq!(section.get_lists_recursive_with_default("missing", Some(ConfigList::Values(vec![9])),
+            &[','], Some(2), |v| v.parse::<i64>().map_err(|e| e.to_string())).unwrap(), ConfigList::Values(vec![9]));
         assert!(tracker.unused_options(&config).is_empty());
     }
 
