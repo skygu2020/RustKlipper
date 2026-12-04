@@ -5,6 +5,7 @@
 
 use std::convert::Infallible;
 use std::io;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -59,8 +60,25 @@ impl MoonrakerHttpServer {
 
     /// Accept HTTP/1 and WebSocket connections until the listener fails.
     pub async fn run(self) -> io::Result<()> {
+        self.run_until(std::future::pending()).await
+    }
+
+    /// Run until the supplied shutdown future resolves.
+    ///
+    /// This stops accepting new connections. Existing connection tasks are
+    /// allowed to finish independently; callers that need a full drain should
+    /// track those tasks at the application layer.
+    pub async fn run_until<F>(self, shutdown: F) -> io::Result<()>
+    where
+        F: Future<Output = ()>,
+    {
+        tokio::pin!(shutdown);
         loop {
-            let (stream, _) = self.listener.accept().await?;
+            let accepted = tokio::select! {
+                _ = &mut shutdown => return Ok(()),
+                accepted = self.listener.accept() => accepted?,
+            };
+            let (stream, _) = accepted;
             let router = Arc::clone(&self.router);
             let websocket_manager = Arc::clone(&self.websocket_manager);
             tokio::spawn(async move {
@@ -271,6 +289,23 @@ mod tests {
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();
         String::from_utf8(response).unwrap()
+    }
+
+    #[tokio::test]
+    async fn run_until_stops_accepting_when_shutdown_signal_resolves() {
+        let router = JsonRpcRouter::new();
+        let server = MoonrakerHttpServer::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::new(router),
+        ).await.unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(server.run_until(async {
+            let _ = shutdown_rx.await;
+        }));
+
+        shutdown_tx.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await.unwrap().unwrap().unwrap();
     }
 
     #[tokio::test]
