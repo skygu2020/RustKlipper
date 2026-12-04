@@ -60,9 +60,10 @@ impl ConfigSection {
 
     pub fn options(&self) -> &[ConfigOption] { &self.options }
 
+    /// Match Klipper's ConfigWrapper.get_prefix_options(): option names are
+    /// normalized when parsed, but the caller-supplied prefix is not.
     pub fn prefixed_options(&self, prefix: &str) -> impl Iterator<Item = &ConfigOption> {
-        let prefix = prefix.to_ascii_lowercase();
-        self.options.iter().filter(move |option| option.name.starts_with(&prefix))
+        self.options.iter().filter(move |option| option.name.starts_with(prefix))
     }
 }
 
@@ -2341,10 +2342,8 @@ mod tests {
         let tracker = ConfigUsageTracker::new();
         let section = tracker.track_section(config.section("heater").unwrap());
         assert_eq!(section.get_i64("max_temp").unwrap(), 275);
-        assert_eq!(
-            section.prefixed_options("pid_").count(),
-            2
-        );
+        assert_eq!(section.prefixed_options("PID_").count(), 0);
+        assert_eq!(section.prefixed_options("pid_").count(), 2);
         let unused = tracker.unused_options(&config);
         assert_eq!(unused.len(), 1);
         assert_eq!(unused[0].option, "control");
@@ -3193,6 +3192,9 @@ mod tests {
         assert_eq!(config.options_with_prefix("stepper", "position_"), vec!["position_endstop", "position_min", "position_max"]);
         assert_eq!(config.options_with_prefix("missing", "position_"), Vec::<&str>::new());
         assert_eq!(config.options_with_prefix("stepper", "POSITION_"), Vec::<&str>::new());
+        let stepper = config.section("stepper").unwrap();
+        assert_eq!(stepper.prefixed_options("position_").count(), 3);
+        assert_eq!(stepper.prefixed_options("POSITION_").count(), 0);
     }
 
     #[test]
