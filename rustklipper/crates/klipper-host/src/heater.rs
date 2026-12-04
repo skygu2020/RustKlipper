@@ -952,12 +952,11 @@ impl HeaterRuntime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .check(timestamp, target, temperature);
         if let Err(error) = verification {
-            let safe_off = mcus.print_time_to_clock32(&self.output.mcu, schedule_print_time)
-                .and_then(|clock| queue_heater_power(mcus, &self.output, clock, 0.0)
-                    .map_err(|output_error| match output_error {
-                        HeaterRuntimeError::Mcu(error) => error,
-                        _ => McuRegistryError::InvalidPrintTime { value: schedule_print_time },
-                    }));
+            let safe_off = match mcus.print_time_to_clock32(&self.output.mcu, schedule_print_time) {
+                Ok(clock) => queue_heater_power(mcus, &self.output, clock, 0.0)
+                    .map_err(|output_error| output_error.to_string()),
+                Err(output_error) => Err(output_error.to_string()),
+            };
             let reason = match safe_off {
                 Ok(()) => format!("Heater verification failed: {error}"),
                 Err(output_error) => format!(
