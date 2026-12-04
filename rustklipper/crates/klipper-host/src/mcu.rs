@@ -168,6 +168,25 @@ impl McuRegistry {
             .cloned()
     }
 
+    /// Check whether a previously captured session handle still identifies
+    /// the session currently registered under this MCU name.
+    ///
+    /// Callers may retain the returned handle across asynchronous startup
+    /// work and use this method before publishing its result. A reconnect
+    /// under the same name is a different session even if its protocol state
+    /// and MCU name are identical.
+    pub fn is_session_handle_current(
+        &self,
+        name: &str,
+        handle: &Arc<Mutex<ReliableSerialSession>>,
+    ) -> bool {
+        let Some(name) = lookup_mcu_name(name) else {
+            return false;
+        };
+        let state = self.lock_state();
+        session_handle_is_current(state.sessions.get(name), Some(handle))
+    }
+
     pub fn with_session<R>(
         &self,
         name: &str,
