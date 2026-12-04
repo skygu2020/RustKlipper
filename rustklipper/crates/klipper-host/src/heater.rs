@@ -472,6 +472,17 @@ impl HeaterController {
         self.status().to_json()
     }
 
+    /// Register this controller's initial Klipper-facing status object.
+    ///
+    /// Call publish_status() after subsequent target or feedback changes.
+    pub fn register_status(
+        &self,
+        printer: &crate::Printer,
+        object_name: impl Into<String>,
+    ) -> Result<(), crate::PrinterError> {
+        printer.register_status_object(object_name, self.status_fields())
+    }
+
     /// Publish this controller's current status through the Printer status
     /// registry. The named status object must have been registered first.
     pub fn publish_status(
