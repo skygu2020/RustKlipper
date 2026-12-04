@@ -43,9 +43,8 @@ impl KlippyApiRequest {
         let object = value.as_object().ok_or(KlippyApiCodecError::ExpectedObject)?;
         let method = object.get("method").and_then(Value::as_str)
             .ok_or(KlippyApiCodecError::MissingMethod)?.to_owned();
-        if method.is_empty() {
-            return Err(KlippyApiCodecError::EmptyMethod);
-        }
+        // Upstream WebRequest accepts every string method, including an empty
+        // string; dispatch then reports it as an unknown endpoint.
         let id = object.get("id").cloned();
         let params = match object.get("params") {
             None => Value::Object(Map::new()),
@@ -1052,14 +1051,33 @@ mod tests {
     }
 
     #[test]
-    fn rejects_empty_request_methods() {
-        assert_eq!(
-            KlippyApiRequest::from_value(json!({
-                "id": 1,
-                "method": ""
-            })).unwrap_err(),
-            KlippyApiCodecError::EmptyMethod
-        );
+    fn accepts_empty_method_like_upstream_web_request() {
+        let request = KlippyApiRequest::from_value(json!({
+            "id": 1,
+            "method": ""
+        })).unwrap();
+        assert_eq!(request.method, "");
+        let response = KlippyApiDispatcher::new().dispatch_value(json!({
+            "id": 1,
+            "method": ""
+        })).unwrap();
+        assert_eq!(response["error"]["error"], "WebRequestError");
+        assert_eq!(response["error"]["message"], "Method not found: ");
+    }
+
+    #[test]
+    fn rejects_non_object_or_invalid_method_request_shapes() {
+        let dispatcher = KlippyApiDispatcher::new();
+        for value in [json!(null), json!([]), json!("request"), json!(1)] {
+            let response = dispatcher.dispatch_value(value).unwrap();
+            assert_eq!(response["error"]["error"], "WebRequestError");
+        }
+        for method in [Value::Null, json!(1), json!(false), json!([]), json!({})] {
+            let response = dispatcher.dispatch_value(json!({
+                "id": 2, "method": method
+            })).unwrap();
+            assert_eq!(response["error"]["error"], "WebRequestError");
+        }
     }
 
     #[test]
