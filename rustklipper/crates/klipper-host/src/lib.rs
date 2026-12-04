@@ -2358,6 +2358,13 @@ impl Printer {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&event.mcu);
             let Some(config) = config else { continue; };
+            // Identify completion belongs to the serial handle that initiated
+            // the exchange. Ignore a delayed event after same-name reconnect.
+            if config.session.as_ref().is_some_and(|session| {
+                !self.mcus.is_session_handle_current(&event.mcu, session)
+            }) {
+                continue;
+            }
             if let Err(error) = self.start_managed_mcu_clock_calibration(
                 &event.mcu,
                 config.uptime_queue_id,
@@ -2980,7 +2987,7 @@ mod tests {
         let printer = Printer::new();
         printer.mcu_identify_startups.lock().unwrap().insert(
             "mcu".to_owned(),
-            McuStartupQueueConfig { uptime_queue_id: 2, periodic_clock_queue_id: 3 },
+            McuStartupQueueConfig { uptime_queue_id: 2, periodic_clock_queue_id: 3, session: None },
         );
         let events = [McuSessionEvent {
             mcu: "mcu".to_owned(),
