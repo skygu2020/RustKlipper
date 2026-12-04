@@ -9,7 +9,7 @@ pub mod klippy_api;
 pub mod mcu;
 pub mod mcu_config;
 pub mod temperature;
-pub use temperature::{TemperatureError, TemperatureTable, Thermistor};
+pub use temperature::{TemperatureError, TemperatureSample, TemperatureSensorRuntime, TemperatureSnapshot, TemperatureSampler, TemperatureTable, Thermistor};
 pub use mcu_config::{HostMcuConfigBuilder, McuAnalogInConfig, McuObjectConfigError, MAX_MCU_SCHEDULE_TICKS};
 pub use mcu::{McuAnalogInDecodeError, McuAnalogInReport, McuAnalogInSample, McuPollBatch, McuPollError, McuRegistry, McuRegistryError, McuSessionEvent};
 pub use klipper_transport::McuStartupStage;
@@ -2978,6 +2978,44 @@ impl Printer {
                 handler(report, &converted);
             },
         )
+    }
+
+    /// Register a component-owned thermistor sensor with a bounded rolling
+    /// temperature window. The returned runtime handle exposes the latest
+    /// reading, window statistics, and conversion-error diagnostics.
+    ///
+    /// The subscription is tied to the component lifecycle; unloading the
+    /// component removes the MCU callback while the returned handle remains
+    /// readable by any owner that retained it.
+    pub fn register_component_mcu_thermistor_sensor(
+        &self,
+        component: &str,
+        mcu: &str,
+        object: &str,
+        thermistor: temperature::Thermistor,
+        window_size: usize,
+    ) -> Result<(u64, Arc<temperature::TemperatureSensorRuntime>), PrinterError> {
+        let runtime = Arc::new(
+            temperature::TemperatureSensorRuntime::new(window_size)
+                .map_err(|error| PrinterError::McuIdentifyConstant {
+                    mcu: mcu.trim().to_owned(),
+                    constant: "temperature sensor".to_owned(),
+                    message: error.to_string(),
+                })?,
+        );
+        let target = runtime.clone();
+        let id = self.register_component_mcu_thermistor_handler(
+            component,
+            mcu,
+            object,
+            thermistor,
+            move |_report, readings| {
+                for reading in readings {
+                    let _ = target.record(reading.clock, reading.temperature_celsius.clone());
+                }
+            },
+        )?;
+        Ok((id, runtime))
     }
 
     /// Remove one typed ADC subscription. Existing in-flight callbacks retain
