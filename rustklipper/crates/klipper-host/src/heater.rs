@@ -174,6 +174,10 @@ pub enum HeaterRuntimeError {
     Mcu(#[from] McuRegistryError),
     #[error("software PWM cycle_ticks must be nonzero")]
     InvalidPwmCycleTicks,
+    #[error("heater sensor fault: {source}")]
+    SensorConversion(#[from] crate::temperature::TemperatureError),
+    #[error("heater verification fault: {0}")]
+    Verification(#[from] VerifyHeaterError),
     #[error("heater sensor fault: {source}; failed to queue safe-off output: {output_error}")]
     SensorFault {
         source: HeaterError,
@@ -816,6 +820,165 @@ fn queue_heater_power(
         }
     }
     Ok(())
+}
+
+/// Coordinated heater runtime joining sensor history, closed-loop control,
+/// rise verification, and MCU PWM scheduling.
+///
+/// The caller supplies the output print-time for each sensor sample. This is
+/// intentionally explicit: a heater must use the toolhead's move-time
+/// allocator rather than guessing a scheduling lead from an ADC timestamp.
+#[derive(Debug)]
+pub struct HeaterRuntime {
+    controller: std::sync::Mutex<HeaterController>,
+    verifier: std::sync::Mutex<VerifyHeater>,
+    sensor: std::sync::Arc<crate::temperature::TemperatureSensorRuntime>,
+    output: HeaterOutputPin,
+}
+
+impl HeaterRuntime {
+    pub fn new(
+        controller: HeaterController,
+        verifier: VerifyHeater,
+        sensor: std::sync::Arc<crate::temperature::TemperatureSensorRuntime>,
+        output: HeaterOutputPin,
+    ) -> Self {
+        Self {
+            controller: std::sync::Mutex::new(controller),
+            verifier: std::sync::Mutex::new(verifier),
+            sensor,
+            output,
+        }
+    }
+
+    pub fn sensor(&self) -> &std::sync::Arc<crate::temperature::TemperatureSensorRuntime> {
+        &self.sensor
+    }
+
+    pub fn output(&self) -> &HeaterOutputPin {
+        &self.output
+    }
+
+    pub fn status(&self) -> HeaterStatus {
+        self.controller.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status()
+    }
+
+    pub fn register_status(
+        &self,
+        printer: &crate::Printer,
+        object_name: impl Into<String>,
+    ) -> Result<(), crate::PrinterError> {
+        self.controller.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .register_status(printer, object_name)
+    }
+
+    pub fn publish_status(
+        &self,
+        printer: &crate::Printer,
+        object_name: &str,
+    ) -> Result<(), crate::PrinterError> {
+        self.controller.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .publish_status(printer, object_name)
+    }
+
+    /// Change the target. Turning the heater off queues zero PWM at the
+    /// caller-provided print-time immediately.
+    pub fn set_target(
+        &self,
+        printer: &crate::Printer,
+        mcus: &McuRegistry,
+        target: f64,
+        schedule_print_time: f64,
+    ) -> Result<f64, HeaterRuntimeError> {
+        let result = self.controller.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_target_at_print_time_with_shutdown(
+                printer, mcus, &self.output, target, schedule_print_time,
+            );
+        if result.as_ref().is_ok_and(|value| *value == 0.0) {
+            self.verifier.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reset();
+        }
+        result
+    }
+
+    /// Consume one converted sensor sample, run heater safety and control,
+    /// then queue the PWM update. Invalid sensor conversions and verification
+    /// failures request shutdown and attempt a safe-off output first.
+    pub fn process_sample(
+        &self,
+        printer: &crate::Printer,
+        mcus: &McuRegistry,
+        sample_clock: u32,
+        schedule_print_time: f64,
+        temperature: Result<f64, crate::temperature::TemperatureError>,
+    ) -> Result<HeaterOutput, HeaterRuntimeError> {
+        let temperature = match temperature {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self.sensor.record(sample_clock, Err(error.clone()));
+                let safe_off = mcus.print_time_to_clock32(&self.output.mcu, schedule_print_time)
+                    .and_then(|clock| queue_heater_power(mcus, &self.output, clock, 0.0).map_err(|error| {
+                        match error {
+                            HeaterRuntimeError::Mcu(error) => error,
+                            other => McuRegistryError::InvalidPrintTime {
+                                value: f64::NAN,
+                            },
+                        }
+                    }));
+                let reason = match safe_off {
+                    Ok(()) => format!("Heater sensor conversion failed: {error}"),
+                    Err(output_error) => format!(
+                        "Heater sensor conversion failed: {error}; safe-off scheduling failed: {output_error}"
+                    ),
+                };
+                printer.invoke_shutdown(reason);
+                return Err(HeaterRuntimeError::SensorConversion(error));
+            }
+        };
+
+        self.sensor.record(sample_clock, Ok(temperature))?;
+        let timestamp = match mcus.clock32_to_print_time(&self.output.mcu, sample_clock) {
+            Ok(timestamp) => timestamp,
+            Err(error) => {
+                printer.invoke_shutdown(format!("Heater sensor clock conversion failed: {error}"));
+                return Err(HeaterRuntimeError::Mcu(error));
+            }
+        };
+
+        if let Err(error) = self.verifier.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .check_with_shutdown(printer, timestamp, self.status().target, temperature)
+        {
+            if matches!(error, VerifyHeaterError::InsufficientHeating { .. }) {
+                if let Ok(clock) = mcus.print_time_to_clock32(&self.output.mcu, schedule_print_time) {
+                    let _ = queue_heater_power(mcus, &self.output, clock, 0.0);
+                }
+            }
+            return Err(HeaterRuntimeError::Verification(error));
+        }
+
+        self.controller.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .update_and_queue_at_print_time_with_shutdown(
+                printer, mcus, &self.output, sample_clock, schedule_print_time, temperature,
+            )
+    }
+
+    pub fn reset_feedback(&self) {
+        self.controller.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reset_feedback();
+        self.verifier.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reset();
+        self.sensor.clear();
+    }
 }
 
 #[cfg(test)]
