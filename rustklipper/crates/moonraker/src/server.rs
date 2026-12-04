@@ -164,7 +164,7 @@ async fn handle_request(
         return response(
             StatusCode::PAYLOAD_TOO_LARGE,
             "application/json",
-            Bytes::from_static(br#"{\"error\":\"Request body too large\"}"#),
+            Bytes::from_static(br#"{"error":"Request body too large"}"#),
         );
     }
 
@@ -372,7 +372,7 @@ mod tests {
         let (address, task) = start_test_server().await;
         let mut stream = TcpStream::connect(address).await.unwrap();
         let request = format!(
-            "POST /server/jsonrpc HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Type: application/json\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+            "POST /server/jsonrpc HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             MAX_JSON_RPC_BODY_BYTES + 1,
         );
         stream.write_all(request.as_bytes()).await.unwrap();
