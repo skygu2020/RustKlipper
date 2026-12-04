@@ -1,0 +1,399 @@
+//! Host-side heater feedback control.
+//!
+//! The control algorithms operate on smoothed Celsius readings and return a
+//! normalized power request. MCU scheduling and output-pin ownership remain
+//! in the MCU runtime, so the algorithms are independently testable.
+
+use thiserror::Error;
+
+/// Klipper scales configured PID gains by this value internally.
+pub const PID_PARAM_BASE: f64 = 255.0;
+
+/// Errors produced by heater configuration or feedback updates.
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum HeaterError {
+    #[error("heater temperature limits must be finite and min_temp < max_temp")]
+    InvalidTemperatureLimits,
+    #[error("heater max_power must be finite and in (0, 1]")]
+    InvalidMaxPower,
+    #[error("heater smoothing time must be finite and positive")]
+    InvalidSmoothTime,
+    #[error("heater target {target} is outside configured range {min}..={max}")]
+    TargetOutOfRange { target: f64, min: f64, max: f64 },
+    #[error("heater temperature or timestamp is not finite")]
+    InvalidReading,
+    #[error("heater readings must have strictly increasing timestamps")]
+    NonMonotonicReading,
+    #[error("PID gains must be finite and non-negative, with Ki > 0")]
+    InvalidPidGains,
+    #[error("watermark max_delta must be finite and positive")]
+    InvalidWatermarkDelta,
+}
+
+/// Safety and signal-conditioning parameters shared by heater controllers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeaterConfig {
+    pub min_temp: f64,
+    pub max_temp: f64,
+    pub max_power: f64,
+    pub smooth_time: f64,
+}
+
+impl HeaterConfig {
+    pub fn validate(self) -> Result<Self, HeaterError> {
+        if !self.min_temp.is_finite()
+            || !self.max_temp.is_finite()
+            || self.min_temp >= self.max_temp
+        {
+            return Err(HeaterError::InvalidTemperatureLimits);
+        }
+        if !self.max_power.is_finite() || self.max_power <= 0.0 || self.max_power > 1.0 {
+            return Err(HeaterError::InvalidMaxPower);
+        }
+        if !self.smooth_time.is_finite() || self.smooth_time <= 0.0 {
+            return Err(HeaterError::InvalidSmoothTime);
+        }
+        Ok(self)
+    }
+
+    pub fn validate_target(self, target: f64) -> Result<f64, HeaterError> {
+        if !target.is_finite() || target < self.min_temp || target > self.max_temp {
+            return Err(HeaterError::TargetOutOfRange {
+                target,
+                min: self.min_temp,
+                max: self.max_temp,
+            });
+        }
+        Ok(target)
+    }
+}
+
+/// PID gains are specified in Klipper's user-facing 255-scaled units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PidConfig {
+    pub kp: f64,
+    pub ki: f64,
+    pub kd: f64,
+}
+
+impl PidConfig {
+    fn validate(self) -> Result<Self, HeaterError> {
+        if !self.kp.is_finite()
+            || !self.ki.is_finite()
+            || !self.kd.is_finite()
+            || self.kp < 0.0
+            || self.ki <= 0.0
+            || self.kd < 0.0
+        {
+            return Err(HeaterError::InvalidPidGains);
+        }
+        Ok(self)
+    }
+}
+
+/// Heater feedback algorithm.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HeaterControlConfig {
+    Pid(PidConfig),
+    Watermark { max_delta: f64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeaterOutput {
+    pub timestamp: f64,
+    pub measured_temp: f64,
+    pub smoothed_temp: f64,
+    pub target_temp: f64,
+    /// Normalized duty in [0, max_power].
+    pub power: f64,
+}
+
+/// Stateful heater controller with Klipper-style temperature smoothing.
+#[derive(Debug, Clone)]
+pub struct HeaterController {
+    config: HeaterConfig,
+    control: ControlState,
+    target_temp: f64,
+    last_temp_time: Option<f64>,
+    last_temp: Option<f64>,
+    smoothed_temp: Option<f64>,
+    last_power: f64,
+}
+
+#[derive(Debug, Clone)]
+enum ControlState {
+    Pid(PidState),
+    Watermark(WatermarkState),
+}
+
+#[derive(Debug, Clone)]
+struct PidState {
+    kp: f64,
+    ki: f64,
+    kd: f64,
+    integral: f64,
+    last_temp: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+struct WatermarkState {
+    max_delta: f64,
+    heating: bool,
+}
+
+impl HeaterController {
+    pub fn new(
+        config: HeaterConfig,
+        control: HeaterControlConfig,
+    ) -> Result<Self, HeaterError> {
+        let config = config.validate()?;
+        let control = match control {
+            HeaterControlConfig::Pid(gains) => {
+                let gains = gains.validate()?;
+                ControlState::Pid(PidState {
+                    kp: gains.kp / PID_PARAM_BASE,
+                    ki: gains.ki / PID_PARAM_BASE,
+                    kd: gains.kd / PID_PARAM_BASE,
+                    integral: 0.0,
+                    last_temp: None,
+                })
+            }
+            HeaterControlConfig::Watermark { max_delta } => {
+                if !max_delta.is_finite() || max_delta <= 0.0 {
+                    return Err(HeaterError::InvalidWatermarkDelta);
+                }
+                ControlState::Watermark(WatermarkState {
+                    max_delta,
+                    heating: true,
+                })
+            }
+        };
+        Ok(Self {
+            config,
+            control,
+            target_temp: 0.0,
+            last_temp_time: None,
+            last_temp: None,
+            smoothed_temp: None,
+            last_power: 0.0,
+        })
+    }
+
+    pub fn config(&self) -> HeaterConfig {
+        self.config
+    }
+
+    pub fn target_temp(&self) -> f64 {
+        self.target_temp
+    }
+
+    pub fn last_power(&self) -> f64 {
+        self.last_power
+    }
+
+    pub fn last_temperature(&self) -> Option<f64> {
+        self.last_temp
+    }
+
+    pub fn smoothed_temperature(&self) -> Option<f64> {
+        self.smoothed_temp
+    }
+
+    /// Set a target in the configured safety range. Zero is the off command
+    /// and is always accepted, including when min_temp is positive.
+    pub fn set_target(&mut self, target: f64) -> Result<f64, HeaterError> {
+        if target == 0.0 {
+            self.target_temp = 0.0;
+            self.last_power = 0.0;
+            return Ok(0.0);
+        }
+        self.target_temp = self.config.validate_target(target)?;
+        if let ControlState::Pid(pid) = &mut self.control {
+            pid.integral = 0.0;
+            pid.last_temp = None;
+        }
+        Ok(self.target_temp)
+    }
+
+    /// Process one temperature update and calculate the next heater duty.
+    ///
+    /// Sensor values outside the configured safety limits immediately force
+    /// zero power and return an error so the caller can initiate printer
+    /// shutdown. Timestamps are host monotonic seconds, not MCU raw clocks.
+    pub fn update(
+        &mut self,
+        timestamp: f64,
+        temperature: f64,
+    ) -> Result<HeaterOutput, HeaterError> {
+        if !timestamp.is_finite() || !temperature.is_finite() {
+            return Err(HeaterError::InvalidReading);
+        }
+        if self.last_temp_time.is_some_and(|previous| timestamp <= previous) {
+            return Err(HeaterError::NonMonotonicReading);
+        }
+        self.last_temp_time = Some(timestamp);
+        self.last_temp = Some(temperature);
+        if temperature < self.config.min_temp || temperature > self.config.max_temp {
+            self.last_power = 0.0;
+            return Err(HeaterError::TargetOutOfRange {
+                target: temperature,
+                min: self.config.min_temp,
+                max: self.config.max_temp,
+            });
+        }
+
+        let smoothed = match (self.smoothed_temp, self.last_temp_time) {
+            (Some(previous), Some(_)) => {
+                let previous_time = self.last_smoothing_time.replace(timestamp).unwrap_or(timestamp);
+                let dt = timestamp - previous_time;
+                let adjust = (dt / self.config.smooth_time).min(1.0);
+                previous + (temperature - previous) * adjust
+            }
+            _ => {
+                self.last_smoothing_time = Some(timestamp);
+                temperature
+            }
+        };
+        self.smoothed_temp = Some(smoothed);
+
+        let power = if self.target_temp <= 0.0 {
+            0.0
+        } else {
+            match &mut self.control {
+                ControlState::Pid(pid) => {
+                    let dt = self.last_control_time
+                        .replace(timestamp)
+                        .map(|previous| timestamp - previous);
+                    let derivative = match (pid.last_temp, dt) {
+                        (Some(previous), Some(dt)) if dt > 0.0 => (smoothed - previous) / dt,
+                        _ => 0.0,
+                    };
+                    let error = self.target_temp - smoothed;
+                    if let Some(dt) = dt {
+                        pid.integral += error * dt;
+                    }
+                    // Anti-windup: integral contribution is bounded to the
+                    // available output range, matching Klipper's PID model.
+                    pid.integral = pid.integral.clamp(0.0, self.config.max_power / pid.ki);
+                    pid.last_temp = Some(smoothed);
+                    (pid.kp * error + pid.ki * pid.integral - pid.kd * derivative)
+                        .clamp(0.0, self.config.max_power)
+                }
+                ControlState::Watermark(watermark) => {
+                    if smoothed >= self.target_temp + watermark.max_delta {
+                        watermark.heating = false;
+                    } else if smoothed <= self.target_temp - watermark.max_delta {
+                        watermark.heating = true;
+                    }
+                    if watermark.heating { self.config.max_power } else { 0.0 }
+                }
+            }
+        };
+        self.last_power = power;
+        Ok(HeaterOutput {
+            timestamp,
+            measured_temp: temperature,
+            smoothed_temp: smoothed,
+            target_temp: self.target_temp,
+            power,
+        })
+    }
+
+    /// Reset controller history after a sensor reconnect or control-profile
+    /// replacement. The requested target is intentionally retained.
+    pub fn reset_feedback(&mut self) {
+        self.last_temp_time = None;
+        self.last_control_time = None;
+        self.last_smoothing_time = None;
+        self.last_temp = None;
+        self.smoothed_temp = None;
+        self.last_power = 0.0;
+        match &mut self.control {
+            ControlState::Pid(pid) => {
+                pid.integral = 0.0;
+                pid.last_temp = None;
+            }
+            ControlState::Watermark(watermark) => watermark.heating = true,
+        }
+    }
+
+    last_smoothing_time: Option<f64>,
+    last_control_time: Option<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> HeaterConfig {
+        HeaterConfig {
+            min_temp: 0.0,
+            max_temp: 300.0,
+            max_power: 0.8,
+            smooth_time: 1.0,
+        }
+    }
+
+    #[test]
+    fn pid_controller_scales_gains_limits_power_and_turns_off() {
+        let mut heater = HeaterController::new(
+            config(),
+            HeaterControlConfig::Pid(PidConfig { kp: 30.0, ki: 0.5, kd: 100.0 }),
+        ).unwrap();
+        heater.set_target(200.0).unwrap();
+        let first = heater.update(1.0, 20.0).unwrap();
+        assert_eq!(first.power, 0.8);
+        let second = heater.update(2.0, 190.0).unwrap();
+        assert!(second.power >= 0.0 && second.power <= 0.8);
+        heater.set_target(0.0).unwrap();
+        assert_eq!(heater.update(3.0, 190.0).unwrap().power, 0.0);
+    }
+
+    #[test]
+    fn watermark_uses_hysteresis_without_chattering() {
+        let mut heater = HeaterController::new(
+            config(),
+            HeaterControlConfig::Watermark { max_delta: 2.0 },
+        ).unwrap();
+        heater.set_target(100.0).unwrap();
+        assert_eq!(heater.update(1.0, 90.0).unwrap().power, 0.8);
+        assert_eq!(heater.update(2.0, 101.0).unwrap().power, 0.8);
+        assert_eq!(heater.update(3.0, 102.1).unwrap().power, 0.0);
+        assert_eq!(heater.update(4.0, 99.0).unwrap().power, 0.0);
+        assert_eq!(heater.update(5.0, 97.9).unwrap().power, 0.8);
+    }
+
+    #[test]
+    fn heater_smoothing_and_safety_limits_are_enforced() {
+        let mut heater = HeaterController::new(
+            config(),
+            HeaterControlConfig::Watermark { max_delta: 2.0 },
+        ).unwrap();
+        heater.set_target(100.0).unwrap();
+        heater.update(1.0, 20.0).unwrap();
+        let smoothed = heater.update(1.5, 80.0).unwrap();
+        assert!((smoothed.smoothed_temp - 50.0).abs() < 1e-12);
+        assert!(matches!(
+            heater.update(2.0, 301.0),
+            Err(HeaterError::TargetOutOfRange { .. })
+        ));
+        assert_eq!(heater.last_power(), 0.0);
+    }
+
+    #[test]
+    fn heater_rejects_invalid_targets_and_non_monotonic_updates() {
+        let mut heater = HeaterController::new(
+            config(),
+            HeaterControlConfig::Watermark { max_delta: 2.0 },
+        ).unwrap();
+        assert!(matches!(
+            heater.set_target(301.0),
+            Err(HeaterError::TargetOutOfRange { .. })
+        ));
+        heater.update(1.0, 20.0).unwrap();
+        assert_eq!(
+            heater.update(1.0, 21.0),
+            Err(HeaterError::NonMonotonicReading)
+        );
+    }
+}
