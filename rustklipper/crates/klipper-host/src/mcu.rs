@@ -25,6 +25,8 @@ pub enum McuRegistryError {
     DictionaryNotInstalled { name: String },
     #[error("MCU '{name}' clock has not completed calibration")]
     ClockNotCalibrated { name: String },
+    #[error("invalid Klipper print-time value: {value}")]
+    InvalidPrintTime { value: String },
     #[error("MCU '{name}' identify dictionary does not define constant '{constant}'")]
     MissingIdentifyConstant { name: String, constant: String },
     #[error("MCU '{name}' identify constant '{constant}' is not a valid integer: '{value}'")]
@@ -474,6 +476,64 @@ impl McuRegistry {
         }
     }
 
+    /// Estimate this MCU's current Klipper print time from the session's
+    /// monotonic clock and calibrated clock regression.
+    pub fn estimated_print_time(&self, name: &str) -> Result<f64, McuRegistryError> {
+        let name = normalize_mcu_name(name.to_owned())?;
+        let result = self.with_session(&name, |session| {
+            if !session.is_clock_calibrated() {
+                return Err(McuRegistryError::ClockNotCalibrated {
+                    name: name.clone(),
+                });
+            }
+            let sync = session.clock_sync().ok_or_else(|| {
+                McuRegistryError::ClockNotCalibrated {
+                    name: name.clone(),
+                }
+            })?;
+            let estimate = sync.estimate();
+            let clock = estimate.clock_at(session.monotonic_time());
+            Ok(sync.clock_to_print_time(clock))
+        });
+        match result {
+            Some(result) => result,
+            None => Err(McuRegistryError::SessionNotFound { name }),
+        }
+    }
+
+    /// Convert a nonnegative Klipper print-time timestamp to the low 32 bits
+    /// used by MCU command encodings. The scheduler performs its own
+    /// wrap-aware future-clock validation when the command is enqueued.
+    pub fn print_time_to_clock32(
+        &self,
+        name: &str,
+        print_time: f64,
+    ) -> Result<u32, McuRegistryError> {
+        if !print_time.is_finite() || print_time < 0.0 {
+            return Err(McuRegistryError::InvalidPrintTime {
+                value: print_time.to_string(),
+            });
+        }
+        let name = normalize_mcu_name(name.to_owned())?;
+        let result = self.with_session(&name, |session| {
+            if !session.is_clock_calibrated() {
+                return Err(McuRegistryError::ClockNotCalibrated {
+                    name: name.clone(),
+                });
+            }
+            let sync = session.clock_sync().ok_or_else(|| {
+                McuRegistryError::ClockNotCalibrated {
+                    name: name.clone(),
+                }
+            })?;
+            Ok(sync.print_time_to_clock(print_time) as u32)
+        });
+        match result {
+            Some(result) => result,
+            None => Err(McuRegistryError::SessionNotFound { name }),
+        }
+    }
+
     /// Read an integer constant from this MCU's installed identify dictionary.
     ///
     /// Constants are firmware-specific; the lookup is always performed against
@@ -827,6 +887,19 @@ fn normalize_mcu_name(name: String) -> Result<String, McuRegistryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn print_time_conversion_rejects_non_finite_and_negative_values() {
+        let registry = McuRegistry::new();
+        assert!(matches!(
+            registry.print_time_to_clock32("mcu", f64::NAN),
+            Err(McuRegistryError::InvalidPrintTime { .. })
+        ));
+        assert!(matches!(
+            registry.print_time_to_clock32("mcu", -0.1),
+            Err(McuRegistryError::InvalidPrintTime { .. })
+        ));
+    }
 
     #[test]
     fn clock_conversion_requires_a_registered_calibrated_mcu() {
