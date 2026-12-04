@@ -1024,6 +1024,22 @@ impl<'a> TrackedConfigSection<'a> {
         })
     }
 
+    /// Parse a tracked boolean option using ConfigParser's accepted spellings.
+    /// The option is marked as consumed before its value is validated.
+    pub fn get_bool(&self, option: &str) -> Result<bool, ConfigValueError> {
+        let value = self.get_required(option)?;
+        match value.to_ascii_lowercase().as_str() {
+            "1" | "yes" | "true" | "on" => Ok(true),
+            "0" | "no" | "false" | "off" => Ok(false),
+            _ => Err(ConfigValueError::Invalid {
+                section: self.section.name.clone(),
+                option: option.to_owned(),
+                value: value.to_owned(),
+                expected: "boolean",
+            }),
+        }
+    }
+
     pub fn get_list(
         &self,
         option: &str,
@@ -3121,6 +3137,27 @@ mod tests {
         assert_eq!(section.get_choice_from("mode", &[("slow", 1), ("fast", 2)], None).unwrap(), 2);
         assert_eq!(section.get_choice_from("missing_mode", &[("slow", 1), ("fast", 2)], Some("slow")).unwrap(), 1);
         assert!(matches!(section.get_choice_from("invalid", &[("slow", 1), ("fast", 2)], None), Err(ConfigValueError::Invalid { .. })));
+        assert!(tracker.unused_options(&config).is_empty());
+    }
+
+    #[test]
+    fn tracked_boolean_getter_matches_configparser_spellings_and_usage() {
+        let config = ConfigDocument::parse(
+            "[probe]\nenabled = YES\ndisabled = off\ninvalid = maybe\n",
+        ).unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let section = tracker.track_section(config.section("probe").unwrap());
+
+        assert!(section.get_bool("enabled").unwrap());
+        assert!(!section.get_bool("disabled").unwrap());
+        assert!(matches!(
+            section.get_bool("invalid"),
+            Err(ConfigValueError::Invalid { expected: "boolean", .. })
+        ));
+        assert!(matches!(
+            section.get_bool("missing"),
+            Err(ConfigValueError::Missing { .. })
+        ));
         assert!(tracker.unused_options(&config).is_empty());
     }
 
