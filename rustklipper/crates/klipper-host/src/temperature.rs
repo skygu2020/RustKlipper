@@ -392,6 +392,29 @@ mod tests {
     }
 
     #[test]
+    fn temperature_sensor_runtime_retains_window_and_conversion_diagnostics() {
+        let runtime = TemperatureSensorRuntime::new(2).unwrap();
+        runtime.record(10, Ok(25.0)).unwrap();
+        runtime.record(20, Ok(27.0)).unwrap();
+        assert_eq!(runtime.snapshot().unwrap().sample_count, 2);
+        let failure = TemperatureError::InvalidAdcFraction(1.0);
+        assert_eq!(runtime.record(30, Err(failure.clone())), Err(failure.clone()));
+        assert_eq!(runtime.conversion_error_count(), 1);
+        assert_eq!(runtime.last_error(), Some(failure));
+        let snapshot = runtime.snapshot().unwrap();
+        assert_eq!(snapshot.sample_count, 2);
+        assert_eq!(snapshot.last_clock, 20);
+        runtime.record(30, Ok(29.0)).unwrap();
+        assert_eq!(runtime.conversion_error_count(), 1);
+        assert_eq!(runtime.last_error(), None);
+        let snapshot = runtime.snapshot().unwrap();
+        assert_eq!(snapshot.sample_count, 2);
+        assert_eq!(snapshot.first_clock, 20);
+        assert_eq!(snapshot.last_clock, 30);
+        assert!((snapshot.average_celsius - 28.0).abs() < 1e-12);
+    }
+
+    #[test]
     fn temperature_sampler_requires_nonzero_capacity_and_can_be_cleared() {
         assert_eq!(
             TemperatureSampler::new(0).err(),
