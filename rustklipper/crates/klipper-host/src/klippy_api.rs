@@ -207,6 +207,7 @@ pub struct KlippyApiDispatcher {
     status_printer: std::sync::RwLock<Option<std::sync::Arc<crate::Printer>>>,
     remote_clients: std::sync::RwLock<std::collections::HashMap<u64, tokio::sync::mpsc::UnboundedSender<Value>>>,
     remote_methods: std::sync::RwLock<std::collections::HashMap<String, std::collections::HashMap<u64, Map<String, Value>>>>,
+    client_info: std::sync::RwLock<std::collections::HashMap<u64, Map<String, Value>>>,
     next_remote_connection_id: std::sync::atomic::AtomicU64,
 }
 
@@ -225,6 +226,7 @@ impl KlippyApiDispatcher {
             status_printer: std::sync::RwLock::new(None),
             remote_clients: std::sync::RwLock::new(std::collections::HashMap::new()),
             remote_methods: std::sync::RwLock::new(std::collections::HashMap::new()),
+            client_info: std::sync::RwLock::new(std::collections::HashMap::new()),
             next_remote_connection_id: std::sync::atomic::AtomicU64::new(1),
         };
         // Output subscription is connection-local in the async transport.
@@ -255,6 +257,16 @@ impl KlippyApiDispatcher {
         (id, receiver)
     }
 
+    fn set_client_info_for_connection(&self, connection_id: u64, info: Map<String, Value>) {
+        self.client_info.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(connection_id, info);
+    }
+
+    fn client_info_for_connection(&self, connection_id: u64) -> Option<Map<String, Value>> {
+        self.client_info.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&connection_id).cloned()
+    }
+
     fn detach_remote_connection(&self, connection_id: u64) {
         // Keep the same lock order as call_remote_method (methods, then clients)
         // to avoid a disconnect racing a notification and deadlocking.
@@ -264,6 +276,8 @@ impl KlippyApiDispatcher {
             clients.remove(&connection_id);
             !clients.is_empty()
         });
+        self.client_info.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&connection_id);
     }
 
     fn register_remote_method_for_connection(
@@ -1622,6 +1636,41 @@ mod tests {
     }
 
     #[test]
+    fn client_info_is_isolated_between_connections_and_replaced_on_update() {
+        let dispatcher = KlippyApiDispatcher::new();
+        let (first, _first_rx) = dispatcher.attach_remote_connection();
+        let (second, _second_rx) = dispatcher.attach_remote_connection();
+
+        dispatcher.set_client_info_for_connection(first, serde_json::from_value(json!({
+            "program": "moonraker", "version": "1.0"
+        })).unwrap());
+        dispatcher.set_client_info_for_connection(second, serde_json::from_value(json!({
+            "program": "fluidd", "version": "2.0"
+        })).unwrap());
+        assert_eq!(dispatcher.client_info_for_connection(first).unwrap()["program"], "moonraker");
+        assert_eq!(dispatcher.client_info_for_connection(second).unwrap()["program"], "fluidd");
+
+        dispatcher.set_client_info_for_connection(first, serde_json::from_value(json!({
+            "program": "moonraker", "version": "1.1"
+        })).unwrap());
+        assert_eq!(dispatcher.client_info_for_connection(first).unwrap()["version"], "1.1");
+        assert_eq!(dispatcher.client_info_for_connection(second).unwrap()["version"], "2.0");
+    }
+
+    #[test]
+    fn disconnect_clears_only_that_connections_client_info() {
+        let dispatcher = KlippyApiDispatcher::new();
+        let (first, _first_rx) = dispatcher.attach_remote_connection();
+        let (second, _second_rx) = dispatcher.attach_remote_connection();
+        dispatcher.set_client_info_for_connection(first, serde_json::from_value(json!({"program":"one"})).unwrap());
+        dispatcher.set_client_info_for_connection(second, serde_json::from_value(json!({"program":"two"})).unwrap());
+
+        dispatcher.detach_remote_connection(first);
+        assert!(dispatcher.client_info_for_connection(first).is_none());
+        assert_eq!(dispatcher.client_info_for_connection(second).unwrap()["program"], "two");
+    }
+
+    #[test]
     fn dispatcher_rejects_duplicate_method_names() {
         let dispatcher = KlippyApiDispatcher::new();
         dispatcher.register("info", |_| Ok(Value::Null)).unwrap();
@@ -1701,6 +1750,13 @@ where
                     let remote_registration_params = if method == Some("register_remote_method") {
                         Some(message.get("params").cloned().unwrap_or_else(|| Value::Object(Map::new())))
                     } else { None };
+                    let info_client_metadata = if method == Some("info") {
+                        message.get("params")
+                            .and_then(Value::as_object)
+                            .and_then(|params| params.get("client_info"))
+                            .and_then(Value::as_object)
+                            .cloned()
+                    } else { None };
                     let response = if let Some(params) = remote_registration_params {
                         let id = message.get("id").cloned();
                         match dispatcher.register_remote_method_for_connection(remote_connection_id, &params) {
@@ -1710,6 +1766,14 @@ where
                     } else {
                         dispatcher.dispatch_value(message)
                     };
+                    // Upstream stores client metadata on the connection when
+                    // info.client_info is supplied. Invalid non-object values
+                    // are rejected by the info handler and never persisted.
+                    if let Some(info) = info_client_metadata {
+                        if response.as_ref().is_none_or(|value| value.get("error").is_none()) {
+                            dispatcher.set_client_info_for_connection(remote_connection_id, info);
+                        }
+                    }
                     if let Some(response) = response {
                         let accepted = response.get("error").is_none();
                         let encoded = KlippyApiCodec::encode(&response)?;
