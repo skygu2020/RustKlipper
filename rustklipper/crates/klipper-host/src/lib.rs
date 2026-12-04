@@ -2952,6 +2952,13 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].mcu, "mcu");
         assert!(printer.mcu_identify_startups.lock().unwrap().is_empty());
+
+        // Replayed identify-complete events must not silently retry a failed
+        // startup. Retrying is an explicit lifecycle operation, not a side
+        // effect of polling the same session event again.
+        let replayed_errors = printer.start_clock_calibration_for_identified_mcus(&events);
+        assert!(replayed_errors.is_empty());
+        assert!(printer.mcu_clock_startups.lock().unwrap().is_empty());
     }
 
     #[test]
