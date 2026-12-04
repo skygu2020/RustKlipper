@@ -1,7 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use klipper_transport::{ReliableSerialSession, SerialSettings, SessionEvent};
+use klipper_transport::{ReliableSerialSession, ScheduledCommand, SerialSettings, SessionEvent, BACKGROUND_PRIORITY_CLOCK};
+use serde_json::Value;
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub enum McuRegistryError {
     SessionNotFound { name: String },
     #[error("failed to start MCU '{name}' identify: {message}")]
     SessionOperation { name: String, message: String },
+    #[error("MCU '{name}' has no installed identify dictionary")]
+    DictionaryNotInstalled { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -435,6 +438,52 @@ impl McuRegistry {
         names.into_iter().filter_map(|name| {
             self.startup_stage(&name).map(|stage| (name, stage))
         }).collect()
+    }
+
+    /// Queue a dictionary-encoded MCU command on the selected serial scheduler.
+    /// The command is encoded against this session's own identify dictionary.
+    fn queue_dictionary_command(
+        &self, name: &str, queue_id: u64, command_name: &str,
+        params: BTreeMap<String, Value>, min_clock: u64,
+    ) -> Result<(), McuRegistryError> {
+        let name = normalize_mcu_name(name.to_owned())?;
+        let result = self.with_session(&name, |session| {
+            let dictionary = session.identify_dictionary().ok_or_else(||
+                McuRegistryError::DictionaryNotInstalled { name: name.clone() }
+            )?;
+            let bytes = dictionary.encode_command(command_name, &params)
+                .map_err(|error| McuRegistryError::SessionOperation { name: name.clone(), message: error.to_string() })?;
+            session.enqueue(queue_id, ScheduledCommand::new(bytes, min_clock, BACKGROUND_PRIORITY_CLOCK))
+                .map_err(|error| McuRegistryError::SessionOperation { name: name.clone(), message: error.to_string() })
+        });
+        match result { Some(result) => result, None => Err(McuRegistryError::SessionNotFound { name }) }
+    }
+
+    /// Set a configured digital output immediately (MCU command update_digital_out).
+    pub fn set_digital_out(&self, name: &str, queue_id: u64, oid: u8, value: bool) -> Result<(), McuRegistryError> {
+        let mut params = BTreeMap::new();
+        params.insert("oid".into(), Value::from(oid));
+        params.insert("value".into(), Value::from(u8::from(value)));
+        self.queue_dictionary_command(name, queue_id, "update_digital_out", params, 0)
+    }
+
+    /// Schedule one software-PWM pulse at an extended MCU clock.
+    pub fn queue_software_pwm_out(&self, name: &str, queue_id: u64, oid: u8, clock: u32, on_ticks: u32) -> Result<(), McuRegistryError> {
+        let mut params = BTreeMap::new();
+        params.insert("oid".into(), Value::from(oid));
+        params.insert("clock".into(), Value::from(clock));
+        params.insert("on_ticks".into(), Value::from(on_ticks));
+        self.queue_dictionary_command(name, queue_id, "queue_digital_out", params, u64::from(clock))
+    }
+
+    /// Schedule one hardware-PWM value at an extended MCU clock.
+    /// The queue command's value field is 16-bit, unlike config_pwm_out's initial value.
+    pub fn queue_hardware_pwm_out(&self, name: &str, queue_id: u64, oid: u8, clock: u32, value: u16) -> Result<(), McuRegistryError> {
+        let mut params = BTreeMap::new();
+        params.insert("oid".into(), Value::from(oid));
+        params.insert("clock".into(), Value::from(clock));
+        params.insert("value".into(), Value::from(value));
+        self.queue_dictionary_command(name, queue_id, "queue_pwm_out", params, u64::from(clock))
     }
 
     /// Poll every registered MCU once, preserving each session's event order.
