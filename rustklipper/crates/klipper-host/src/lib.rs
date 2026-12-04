@@ -4065,7 +4065,7 @@ mod tests {
                 receive_time: 1.0,
             },
         };
-        assert_eq!(printer.dispatch_mcu_analog_in(&[event]), 0);
+        assert_eq!(printer.dispatch_mcu_analog_in(&[event]), (0, 0));
         assert!(!called.load(Ordering::SeqCst));
     }
 
