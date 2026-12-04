@@ -1487,11 +1487,11 @@ mod tests {
         dispatcher.register_object_listing(printer.clone()).unwrap();
         let request = json!({"id":2,"method":"objects/list"});
         let response = dispatcher.dispatch_value(request.clone()).unwrap();
-        assert_eq!(response["result"]["objects"], json!(["toolhead"]));
+        assert_eq!(response["result"]["objects"], json!(["gcode", "toolhead"]));
 
         printer.remove_object("toolhead");
         let response = dispatcher.dispatch_value(request).unwrap();
-        assert_eq!(response["result"]["objects"], json!([]));
+        assert_eq!(response["result"]["objects"], json!(["gcode"]));
     }
 
     #[test]
@@ -1537,6 +1537,41 @@ mod tests {
             "params": { "objects": { "toolhead": ["position"] } }
         })).unwrap();
         assert_eq!(updated["result"]["status"]["toolhead"]["position"], json!([4.0, 5.0, 6.0]));
+    }
+
+    #[test]
+    fn gcode_status_object_tracks_live_command_registration_and_readiness() {
+        let printer = std::sync::Arc::new(crate::Printer::new());
+        printer.register_gcode_command("BASE_STATUS", true, Some("Base status"), |_| {
+            Ok(Vec::new())
+        }).unwrap();
+        printer.register_gcode_command("READY_STATUS", false, Some("Ready status"), |_| {
+            Ok(Vec::new())
+        }).unwrap();
+
+        let dispatcher = KlippyApiDispatcher::new();
+        dispatcher.register_object_listing(printer.clone()).unwrap();
+        dispatcher.register_object_query(printer.clone()).unwrap();
+
+        let listed = dispatcher.dispatch_value(json!({"id": 1, "method": "objects/list"})).unwrap();
+        assert_eq!(listed["result"]["objects"], json!(["gcode"]));
+
+        let query = json!({
+            "id": 2,
+            "method": "objects/query",
+            "params": {"objects": {"gcode": null}}
+        });
+        let before_ready = dispatcher.dispatch_value(query.clone()).unwrap();
+        assert_eq!(before_ready["result"]["status"]["gcode"]["commands"]["BASE_STATUS"]["help"], "Base status");
+        assert!(!before_ready["result"]["status"]["gcode"]["commands"].get("READY_STATUS").is_some());
+
+        printer.set_ready();
+        let ready = dispatcher.dispatch_value(query.clone()).unwrap();
+        assert_eq!(ready["result"]["status"]["gcode"]["commands"]["READY_STATUS"]["help"], "Ready status");
+
+        printer.unregister_gcode_command("READY_STATUS");
+        let removed = dispatcher.dispatch_value(query).unwrap();
+        assert!(removed["result"]["status"]["gcode"]["commands"].get("READY_STATUS").is_none());
     }
 
     #[test]
@@ -2520,6 +2555,66 @@ mod async_stream_tests {
         assert!(notification["params"]["eventtime"].as_f64().is_some());
         assert_eq!(notification["method"], "notify_status_update");
         assert_eq!(notification["source"], "printer");
+
+        client.shutdown().await.unwrap();
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn gcode_status_subscription_notifies_when_command_registry_changes() {
+        let dispatcher = std::sync::Arc::new(KlippyApiDispatcher::new());
+        let printer = std::sync::Arc::new(crate::Printer::new());
+        dispatcher.register_standard_endpoints(printer.clone(), "test").unwrap();
+
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_dispatcher = dispatcher.clone();
+        let server_task = tokio::spawn(async move {
+            serve_async_stream(&mut server, &server_dispatcher).await
+        });
+
+        let subscribe = KlippyApiCodec::encode(&json!({
+            "id": 70,
+            "method": "objects/subscribe",
+            "params": {
+                "objects": { "gcode": ["commands"] },
+                "response_template": { "method": "notify_status_update" }
+            }
+        })).unwrap();
+        client.write_all(&subscribe).await.unwrap();
+
+        let mut decoder = KlippyApiCodec::default();
+        let mut messages = Vec::<Value>::new();
+        while !messages.iter().any(|message| message["id"] == 70) {
+            let mut chunk = [0u8; 512];
+            let count = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.read(&mut chunk)
+            ).await.unwrap().unwrap();
+            assert_ne!(count, 0);
+            messages.extend(decoder.push(&chunk[..count]).unwrap());
+        }
+
+        printer.register_gcode_command("LIVE_STATUS", true, Some("Live status"), |_| {
+            Ok(Vec::new())
+        }).unwrap();
+
+        let notification = loop {
+            let mut chunk = [0u8; 1024];
+            let count = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.read(&mut chunk)
+            ).await.unwrap().unwrap();
+            assert_ne!(count, 0);
+            if let Some(message) = decoder.push(&chunk[..count]).unwrap().into_iter()
+                .find(|message| message["method"] == "notify_status_update")
+            {
+                break message;
+            }
+        };
+        assert_eq!(
+            notification["params"]["status"]["gcode"]["commands"]["LIVE_STATUS"]["help"],
+            "Live status"
+        );
 
         client.shutdown().await.unwrap();
         server_task.abort();
