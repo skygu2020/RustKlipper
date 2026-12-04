@@ -922,15 +922,11 @@ impl HeaterRuntime {
             Ok(value) => value,
             Err(error) => {
                 let _ = self.sensor.record(sample_clock, Err(error.clone()));
-                let safe_off = mcus.print_time_to_clock32(&self.output.mcu, schedule_print_time)
-                    .and_then(|clock| queue_heater_power(mcus, &self.output, clock, 0.0).map_err(|error| {
-                        match error {
-                            HeaterRuntimeError::Mcu(error) => error,
-                            other => McuRegistryError::InvalidPrintTime {
-                                value: f64::NAN,
-                            },
-                        }
-                    }));
+                let safe_off = match mcus.print_time_to_clock32(&self.output.mcu, schedule_print_time) {
+                    Ok(clock) => queue_heater_power(mcus, &self.output, clock, 0.0)
+                        .map_err(|output_error| output_error.to_string()),
+                    Err(output_error) => Err(output_error.to_string()),
+                };
                 let reason = match safe_off {
                     Ok(()) => format!("Heater sensor conversion failed: {error}"),
                     Err(output_error) => format!(
@@ -951,15 +947,24 @@ impl HeaterRuntime {
             }
         };
 
-        if let Err(error) = self.verifier.lock()
+        let target = self.status().target;
+        let verification = self.verifier.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .check_with_shutdown(printer, timestamp, self.status().target, temperature)
-        {
-            if matches!(error, VerifyHeaterError::InsufficientHeating { .. }) {
-                if let Ok(clock) = mcus.print_time_to_clock32(&self.output.mcu, schedule_print_time) {
-                    let _ = queue_heater_power(mcus, &self.output, clock, 0.0);
-                }
-            }
+            .check(timestamp, target, temperature);
+        if let Err(error) = verification {
+            let safe_off = mcus.print_time_to_clock32(&self.output.mcu, schedule_print_time)
+                .and_then(|clock| queue_heater_power(mcus, &self.output, clock, 0.0)
+                    .map_err(|output_error| match output_error {
+                        HeaterRuntimeError::Mcu(error) => error,
+                        _ => McuRegistryError::InvalidPrintTime { value: schedule_print_time },
+                    }));
+            let reason = match safe_off {
+                Ok(()) => format!("Heater verification failed: {error}"),
+                Err(output_error) => format!(
+                    "Heater verification failed: {error}; safe-off scheduling failed: {output_error}"
+                ),
+            };
+            printer.invoke_shutdown(reason);
             return Err(HeaterRuntimeError::Verification(error));
         }
 
