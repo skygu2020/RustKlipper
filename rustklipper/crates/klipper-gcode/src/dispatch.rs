@@ -372,11 +372,17 @@ impl GCodeDispatcher {
                     if !self.ready {
                         lines.push("Printer is not ready - not all commands available.".to_owned());
                     }
-                    lines.push("Available extended commands:\nFIRMWARE_RESTART: Restart firmware, host, and reload config\nRESTART   : Reload config file and restart host software\nSTATUS    : Report the printer status".to_owned());
-                    let mut help = self.command_help().into_iter().collect::<Vec<_>>();
-                    help.sort_by(|left, right| left.0.cmp(&right.0));
-                    for (name, description) in help {
-                        lines.push(format!("{name:<10}: {description}"));
+                    lines.push("Available extended commands:".to_owned());
+                    // Klipper only exposes the active ready-command help table
+                    // once initialization has completed. Built-in help entries
+                    // are already included by command_help(), so do not add a
+                    // second hard-coded copy here.
+                    if self.ready {
+                        let mut help = self.command_help().into_iter().collect::<Vec<_>>();
+                        help.sort_by(|left, right| left.0.cmp(&right.0));
+                        for (name, description) in help {
+                            lines.push(format!("{name:<10}: {description}"));
+                        }
                     }
                     events.push(DispatchEvent::Info(lines.join("\n")));
                     handler_found = true;
