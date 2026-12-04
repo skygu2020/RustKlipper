@@ -3135,17 +3135,17 @@ mod tests {
             })
             .unwrap();
 
-        let before_ready = printer.process_gcode_line("STATUS", true).unwrap();
+        let before_ready = printer.process_gcode_line("REPORT_STATUS", true).unwrap();
         assert!(matches!(before_ready.events.first(), Some(DispatchEvent::Error(_))));
 
         printer.set_ready();
         assert_eq!(printer.state(), PrinterState::Ready);
-        let ready = printer.process_gcode_line("STATUS", true).unwrap();
+        let ready = printer.process_gcode_line("REPORT_STATUS", true).unwrap();
         assert_eq!(ready.events[0], DispatchEvent::Info("ready".to_owned()));
 
         printer.invoke_shutdown("test shutdown");
         assert_eq!(printer.state(), PrinterState::Shutdown);
-        let shutdown = printer.process_gcode_line("STATUS", true).unwrap();
+        let shutdown = printer.process_gcode_line("REPORT_STATUS", true).unwrap();
         assert!(matches!(shutdown.events.first(), Some(DispatchEvent::Error(_))));
     }
 
@@ -3614,7 +3614,7 @@ mod tests {
         );
         assert_eq!(
             printer.gcode_help(),
-            HashMap::from([("STATUS".to_owned(), "Report status".to_owned())])
+            HashMap::from([("REPORT_STATUS".to_owned(), "Report status".to_owned())])
         );
 
         printer.set_ready();
