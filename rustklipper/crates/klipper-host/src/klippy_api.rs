@@ -221,6 +221,13 @@ impl KlippyApiDispatcher {
             gcode_output_response_template(&params)?;
             Ok(serde_json::json!({}))
         }).expect("built-in endpoint name is unique");
+        // The stream adapter supplies the client connection identity and
+        // handles registration; direct dispatch cannot register a client.
+        dispatcher.register("register_remote_method", |_| {
+            Err(KlippyApiRpcError::internal(
+                "register_remote_method requires an active API connection"
+            ))
+        }).expect("built-in endpoint name is unique");
         dispatcher
     }
 
