@@ -205,13 +205,23 @@ impl GCodeDispatcher {
             );
         }
 
-        let mux = self.mux_commands.get_mut(name).expect("mux inserted above");
         let value = value.map(str::to_owned);
+        let mux = self.mux_commands.get_mut(name).expect("mux inserted above");
         if mux.values.contains_key(&value) {
             return Err(GCodeError::MalformedCommand {
                 line: format!("mux command {name} {key} {value:?} already registered"),
             });
         }
+
+        // unregister_command() removes the active command handler but keeps
+        // mux metadata and value handlers, matching Klipper's persistent mux
+        // registry. Re-registering another mux value must reactivate the
+        // command's dispatch entry as well as extending that metadata.
+        self.ready_handlers
+            .entry(name.to_owned())
+            .or_insert_with(|| Registration {
+                handler: Arc::new(|_| Ok(Vec::new())),
+            });
         mux.value_order.push(value.clone());
         mux.values.insert(value, Arc::new(handler));
         Ok(())
@@ -618,6 +628,63 @@ mod tests {
             .unwrap();
         assert!(outcome.handler_found);
         assert!(matches!(outcome.events.first(), Some(DispatchEvent::Error(_))));
+    }
+
+    #[test]
+    fn mux_registration_after_unregister_reactivates_existing_values() {
+        let mut dispatcher = GCodeDispatcher::new();
+        dispatcher
+            .register_mux_command("SET_HEATER", "HEATER", Some("hotend"), None, |_| {
+                Ok(vec![DispatchEvent::Info("hotend".to_owned())])
+            })
+            .unwrap();
+        dispatcher.set_ready();
+
+        assert!(dispatcher.unregister_command("SET_HEATER"));
+        assert!(!dispatcher
+            .process_line("SET_HEATER HEATER=hotend", true)
+            .unwrap()
+            .handler_found);
+
+        dispatcher
+            .register_mux_command("SET_HEATER", "HEATER", Some("bed"), None, |_| {
+                Ok(vec![DispatchEvent::Info("bed".to_owned())])
+            })
+            .unwrap();
+
+        let hotend = dispatcher
+            .process_line("SET_HEATER HEATER=hotend", true)
+            .unwrap();
+        assert!(hotend.handler_found);
+        assert!(hotend.events.contains(&DispatchEvent::Info("hotend".to_owned())));
+
+        let bed = dispatcher
+            .process_line("SET_HEATER HEATER=bed", true)
+            .unwrap();
+        assert!(bed.handler_found);
+        assert!(bed.events.contains(&DispatchEvent::Info("bed".to_owned())));
+    }
+
+    #[test]
+    fn duplicate_mux_registration_after_unregister_does_not_reactivate_command() {
+        let mut dispatcher = GCodeDispatcher::new();
+        dispatcher
+            .register_mux_command("SET_HEATER", "HEATER", Some("hotend"), None, |_| {
+                Ok(Vec::new())
+            })
+            .unwrap();
+        dispatcher.set_ready();
+        assert!(dispatcher.unregister_command("SET_HEATER"));
+
+        assert!(dispatcher
+            .register_mux_command("SET_HEATER", "HEATER", Some("hotend"), None, |_| {
+                Ok(Vec::new())
+            })
+            .is_err());
+        assert!(!dispatcher
+            .process_line("SET_HEATER HEATER=hotend", true)
+            .unwrap()
+            .handler_found);
     }
 
     #[test]
