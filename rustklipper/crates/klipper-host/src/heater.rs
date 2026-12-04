@@ -518,4 +518,36 @@ mod tests {
             Err(HeaterError::NonMonotonicReading)
         );
     }
+
+    #[test]
+    fn pid_uses_raw_temperature_and_preserves_integral_across_updates() {
+        let mut heater = HeaterController::new(
+            config(),
+            HeaterControlConfig::Pid(PidConfig {
+                kp: 1.0,
+                ki: 0.001,
+                kd: 0.0,
+            }),
+        ).unwrap();
+        heater.set_target(100.0).unwrap();
+        heater.update(1.0, 20.0).unwrap();
+        let second = heater.update(2.0, 40.0).unwrap();
+
+        // P and I terms use the raw 40C sample, not the independently
+        // smoothed feedback value (22C at this point).
+        let expected = (1.0 / PID_PARAM_BASE) * 60.0
+            + (0.001 / PID_PARAM_BASE) * 140.0;
+        assert!((second.power - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn watermark_starts_off_until_temperature_crosses_lower_threshold() {
+        let mut heater = HeaterController::new(
+            config(),
+            HeaterControlConfig::Watermark { max_delta: 2.0 },
+        ).unwrap();
+        heater.set_target(100.0).unwrap();
+        assert_eq!(heater.update(1.0, 99.0).unwrap().power, 0.0);
+        assert_eq!(heater.update(2.0, 97.9).unwrap().power, 0.8);
+    }
 }
