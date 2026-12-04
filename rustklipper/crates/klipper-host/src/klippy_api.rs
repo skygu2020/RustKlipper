@@ -1622,14 +1622,20 @@ mod tests {
 
         let before_ready = dispatcher.dispatch_value(request.clone()).unwrap();
         assert_eq!(before_ready["result"], json!({
-            "BASE_TEST": "Base command test"
+            "BASE_TEST": "Base command test",
+            "FIRMWARE_RESTART": "Restart firmware, host, and reload config",
+            "RESTART": "Reload config file and restart host software",
+            "STATUS": "Report the printer status"
         }));
 
         printer.set_ready();
         let ready = dispatcher.dispatch_value(request).unwrap();
         assert_eq!(ready["result"], json!({
             "G1": "Move",
-            "BASE_TEST": "Base command test"
+            "BASE_TEST": "Base command test",
+            "FIRMWARE_RESTART": "Restart firmware, host, and reload config",
+            "RESTART": "Reload config file and restart host software",
+            "STATUS": "Report the printer status"
         }));
     }
 
