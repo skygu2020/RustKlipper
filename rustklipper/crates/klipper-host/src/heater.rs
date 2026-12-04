@@ -181,6 +181,137 @@ pub enum HeaterRuntimeError {
     },
 }
 
+/// Configuration for Klipper's periodic heater-rise verification.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VerifyHeaterConfig {
+    /// Maximum accumulated temperature deficit before shutdown.
+    pub max_error: f64,
+    /// Interval between verification checks, in seconds.
+    pub check_gain_time: f64,
+    /// Minimum rise since the previous check that proves heating progress.
+    pub heating_gain: f64,
+    /// Temperature distance below target at which verification is suspended.
+    pub hysteresis: f64,
+}
+
+impl VerifyHeaterConfig {
+    pub fn validate(self) -> Result<Self, VerifyHeaterError> {
+        if !self.max_error.is_finite() || self.max_error <= 0.0
+            || !self.check_gain_time.is_finite() || self.check_gain_time <= 0.0
+            || !self.heating_gain.is_finite() || self.heating_gain < 0.0
+            || !self.hysteresis.is_finite() || self.hysteresis < 0.0
+        {
+            return Err(VerifyHeaterError::InvalidConfig);
+        }
+        Ok(self)
+    }
+}
+
+/// Errors reported by the heater temperature-rise safety monitor.
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum VerifyHeaterError {
+    #[error("heater verification parameters are invalid")]
+    InvalidConfig,
+    #[error("heater verification received a non-finite reading or timestamp")]
+    InvalidReading,
+    #[error("heater verification timestamps must be strictly increasing")]
+    NonMonotonicTime,
+    #[error("heater failed to make sufficient progress: accumulated error {error} exceeds {max_error} (target {target}, temperature {temperature})")]
+    InsufficientHeating {
+        error: f64,
+        max_error: f64,
+        target: f64,
+        temperature: f64,
+    },
+}
+
+/// Periodic heater-rise safety logic. Call check() at the configured interval.
+#[derive(Debug, Clone)]
+pub struct VerifyHeater {
+    config: VerifyHeaterConfig,
+    last_check_time: Option<f64>,
+    last_temperature: Option<f64>,
+    goal_temperature: Option<f64>,
+    accumulated_error: f64,
+}
+
+impl VerifyHeater {
+    pub fn new(config: VerifyHeaterConfig) -> Result<Self, VerifyHeaterError> {
+        Ok(Self {
+            config: config.validate()?,
+            last_check_time: None,
+            last_temperature: None,
+            goal_temperature: None,
+            accumulated_error: 0.0,
+        })
+    }
+
+    pub fn config(&self) -> VerifyHeaterConfig { self.config }
+    pub fn accumulated_error(&self) -> f64 { self.accumulated_error }
+
+    /// Reset verification history after sensor reconnect or target disable.
+    pub fn reset(&mut self) {
+        self.last_check_time = None;
+        self.last_temperature = None;
+        self.goal_temperature = None;
+        self.accumulated_error = 0.0;
+    }
+
+    /// Evaluate one verification tick. Returns true when the configured
+    /// check interval elapsed and a check was performed.
+    pub fn check(
+        &mut self,
+        eventtime: f64,
+        target: f64,
+        temperature: f64,
+    ) -> Result<bool, VerifyHeaterError> {
+        if !eventtime.is_finite() || !target.is_finite() || !temperature.is_finite() {
+            return Err(VerifyHeaterError::InvalidReading);
+        }
+        if self.last_check_time.is_some_and(|previous| eventtime <= previous) {
+            return Err(VerifyHeaterError::NonMonotonicTime);
+        }
+        if target <= 0.0 {
+            self.reset();
+            return Ok(false);
+        }
+
+        if self.goal_temperature != Some(target) || self.last_check_time.is_none() {
+            self.goal_temperature = Some(target);
+            self.last_check_time = Some(eventtime);
+            self.last_temperature = Some(temperature);
+            self.accumulated_error = 0.0;
+            return Ok(false);
+        }
+
+        let previous_time = self.last_check_time.expect("checked above");
+        if eventtime - previous_time < self.config.check_gain_time {
+            return Ok(false);
+        }
+
+        let previous_temperature = self.last_temperature.unwrap_or(temperature);
+        if temperature >= target - self.config.hysteresis
+            || temperature >= previous_temperature + self.config.heating_gain
+        {
+            self.accumulated_error = 0.0;
+        } else {
+            self.accumulated_error += target - temperature;
+        }
+        self.last_check_time = Some(eventtime);
+        self.last_temperature = Some(temperature);
+
+        if self.accumulated_error > self.config.max_error {
+            return Err(VerifyHeaterError::InsufficientHeating {
+                error: self.accumulated_error,
+                max_error: self.config.max_error,
+                target,
+                temperature,
+            });
+        }
+        Ok(true)
+    }
+}
+
 /// Klipper-facing status snapshot for one heater.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeaterStatus {
@@ -691,6 +822,55 @@ mod tests {
             pwm: HeaterPwmKind::Software { cycle_ticks: 800 },
         });
         assert!(HeaterOutputPin::from_builder("mcu", 17, &builder, "missing").is_none());
+    }
+
+    #[test]
+    fn verify_heater_waits_for_interval_and_accumulates_failed_heating() {
+        let mut verify = VerifyHeater::new(VerifyHeaterConfig {
+            max_error: 120.0, check_gain_time: 10.0, heating_gain: 2.0, hysteresis: 5.0,
+        }).unwrap();
+        assert!(!verify.check(0.0, 100.0, 20.0).unwrap());
+        assert!(!verify.check(5.0, 100.0, 20.0).unwrap());
+        assert!(verify.check(10.0, 100.0, 20.0).unwrap());
+        assert_eq!(verify.accumulated_error(), 80.0);
+        assert!(verify.check(20.0, 100.0, 20.0).is_ok());
+        assert_eq!(verify.accumulated_error(), 160.0);
+        assert!(matches!(
+            verify.check(30.0, 100.0, 20.0),
+            Err(VerifyHeaterError::InsufficientHeating { .. })
+        ));
+    }
+
+    #[test]
+    fn verify_heater_resets_on_heating_progress_target_change_and_disable() {
+        let mut verify = VerifyHeater::new(VerifyHeaterConfig {
+            max_error: 100.0, check_gain_time: 5.0, heating_gain: 2.0, hysteresis: 5.0,
+        }).unwrap();
+        verify.check(0.0, 100.0, 20.0).unwrap();
+        verify.check(5.0, 100.0, 30.0).unwrap();
+        assert_eq!(verify.accumulated_error(), 0.0);
+        verify.check(10.0, 100.0, 30.0).unwrap();
+        assert_eq!(verify.accumulated_error(), 70.0);
+        verify.check(15.0, 110.0, 30.0).unwrap();
+        assert_eq!(verify.accumulated_error(), 0.0);
+        assert!(!verify.check(20.0, 0.0, 30.0).unwrap());
+        assert_eq!(verify.accumulated_error(), 0.0);
+    }
+
+    #[test]
+    fn verify_heater_clears_error_near_target_and_rejects_bad_time() {
+        let mut verify = VerifyHeater::new(VerifyHeaterConfig {
+            max_error: 100.0, check_gain_time: 2.0, heating_gain: 1.0, hysteresis: 5.0,
+        }).unwrap();
+        verify.check(1.0, 100.0, 20.0).unwrap();
+        verify.check(3.0, 100.0, 20.0).unwrap();
+        assert_eq!(verify.accumulated_error(), 80.0);
+        verify.check(5.0, 100.0, 96.0).unwrap();
+        assert_eq!(verify.accumulated_error(), 0.0);
+        assert!(matches!(
+            verify.check(5.0, 100.0, 97.0),
+            Err(VerifyHeaterError::NonMonotonicTime)
+        ));
     }
 
     #[test]
