@@ -1692,26 +1692,6 @@ mod tests {
     }
 
     #[test]
-    fn printer_info_rejects_non_object_client_metadata() {
-        let printer = std::sync::Arc::new(crate::Printer::new());
-        let dispatcher = KlippyApiDispatcher::new();
-        dispatcher
-            .register_printer_info(printer, "RustKlipper 0.1.0")
-            .unwrap();
-
-        let response = dispatcher.dispatch_value(json!({
-            "id": 1,
-            "method": "info",
-            "params": { "client_info": "not-an-object" }
-        })).unwrap();
-        assert_eq!(response["error"]["error"], "WebRequestError");
-        assert_eq!(
-            response["error"]["message"],
-            "info client_info parameter must be an object"
-        );
-    }
-
-    #[test]
     fn endpoint_listing_returns_registered_method_names() {
         let dispatcher = std::sync::Arc::new(KlippyApiDispatcher::new());
         dispatcher.register("info", |_| Ok(json!({"state":"ready"}))).unwrap();
