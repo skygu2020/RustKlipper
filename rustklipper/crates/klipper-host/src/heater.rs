@@ -20,6 +20,8 @@ pub enum HeaterError {
     InvalidSmoothTime,
     #[error("heater target {target} is outside configured range {min}..={max}")]
     TargetOutOfRange { target: f64, min: f64, max: f64 },
+    #[error("measured temperature {temperature} is outside configured range {min}..={max}")]
+    TemperatureOutOfRange { temperature: f64, min: f64, max: f64 },
     #[error("heater temperature or timestamp is not finite")]
     InvalidReading,
     #[error("heater readings must have strictly increasing timestamps")]
@@ -238,8 +240,8 @@ impl HeaterController {
         self.last_temp = Some(temperature);
         if temperature < self.config.min_temp || temperature > self.config.max_temp {
             self.last_power = 0.0;
-            return Err(HeaterError::TargetOutOfRange {
-                target: temperature,
+            return Err(HeaterError::TemperatureOutOfRange {
+                temperature,
                 min: self.config.min_temp,
                 max: self.config.max_temp,
             });
@@ -366,7 +368,7 @@ mod tests {
         assert!((smoothed.smoothed_temp - 50.0).abs() < 1e-12);
         assert!(matches!(
             heater.update(2.0, 301.0),
-            Err(HeaterError::TargetOutOfRange { .. })
+            Err(HeaterError::TemperatureOutOfRange { .. })
         ));
         assert_eq!(heater.last_power(), 0.0);
     }
