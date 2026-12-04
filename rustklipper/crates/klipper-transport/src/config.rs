@@ -373,6 +373,8 @@ impl OidAllocator {
 
     pub fn get(&self, name: &str) -> Option<u8> { self.names.get(name).copied() }
 
+    pub fn names(&self) -> &BTreeMap<String, u8> { &self.names }
+
     pub fn count(&self) -> u8 { self.next as u8 }
 }
 
