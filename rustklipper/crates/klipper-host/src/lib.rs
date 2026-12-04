@@ -2799,7 +2799,16 @@ mod tests {
         let printer = Printer::new();
         let router = klipper_transport::ResponseRouter::new();
         let waiter = router.register("config", None);
-        let dictionary = klipper_protocol::IdentifyDictionary::default();
+        // McuConfigPlan validates its protocol commands while being built;
+        // even an empty config needs the two mandatory MCU config messages.
+        let dictionary = klipper_protocol::IdentifyDictionary::from_json(br#"{
+            "enumerations": {},
+            "commands": {
+                "allocate_oids count=%c": 1,
+                "finalize_config crc=%u": 2
+            },
+            "responses": {}
+        }"#).unwrap();
         let plan = klipper_transport::McuConfigPlan::new(
             &dictionary, 0, &[], Vec::new(), Vec::new(), Vec::new(),
         ).unwrap();
