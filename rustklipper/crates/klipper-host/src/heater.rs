@@ -5,6 +5,7 @@
 //! in the MCU runtime, so the algorithms are independently testable.
 
 use thiserror::Error;
+use crate::mcu::{McuRegistry, McuRegistryError};
 
 /// Klipper scales configured PID gains by this value internally.
 pub const PID_PARAM_BASE: f64 = 255.0;
@@ -30,6 +31,8 @@ pub enum HeaterError {
     InvalidPidGains,
     #[error("watermark max_delta must be finite and positive")]
     InvalidWatermarkDelta,
+    #[error("software PWM cycle_ticks must be nonzero")]
+    InvalidPwmCycleTicks,
 }
 
 /// Safety and signal-conditioning parameters shared by heater controllers.
@@ -108,6 +111,38 @@ pub struct HeaterOutput {
     pub target_temp: f64,
     /// Normalized duty in [0, max_power].
     pub power: f64,
+}
+
+/// PWM transport used by one configured heater output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaterPwmKind {
+    Hardware,
+    Software { cycle_ticks: u32 },
+}
+
+/// Identifies the already-configured MCU output queue and heater OID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaterOutputPin {
+    pub mcu: String,
+    pub queue_id: u64,
+    pub oid: u8,
+    pub pwm: HeaterPwmKind,
+}
+
+/// Failure while calculating or scheduling heater output.
+#[derive(Debug, Error)]
+pub enum HeaterRuntimeError {
+    #[error(transparent)]
+    Control(#[from] HeaterError),
+    #[error(transparent)]
+    Mcu(#[from] McuRegistryError),
+    #[error("software PWM cycle_ticks must be nonzero")]
+    InvalidPwmCycleTicks,
+    #[error("heater sensor fault: {source}; failed to queue safe-off output: {output_error}")]
+    SensorFault {
+        source: HeaterError,
+        output_error: McuRegistryError,
+    },
 }
 
 /// Stateful heater controller with Klipper-style temperature smoothing.
@@ -296,6 +331,51 @@ impl HeaterController {
         })
     }
 
+    /// Set a target and immediately schedule a safe-off command when
+    /// disabling the heater. Positive targets are applied on the next sample.
+    pub fn set_target_and_queue(
+        &mut self,
+        target: f64,
+        mcus: &McuRegistry,
+        output: &HeaterOutputPin,
+        clock: u32,
+    ) -> Result<f64, HeaterRuntimeError> {
+        let target = self.set_target(target)?;
+        if target == 0.0 {
+            queue_heater_power(mcus, output, clock, 0.0)?;
+        }
+        Ok(target)
+    }
+
+    /// Run feedback control and schedule the resulting PWM value on the MCU.
+    /// An out-of-range sensor value first queues zero power; failure to queue
+    /// that safety command is reported together with the original sensor fault.
+    pub fn update_and_queue(
+        &mut self,
+        mcus: &McuRegistry,
+        output: &HeaterOutputPin,
+        timestamp: f64,
+        temperature: f64,
+        clock: u32,
+    ) -> Result<HeaterOutput, HeaterRuntimeError> {
+        match self.update(timestamp, temperature) {
+            Ok(result) => {
+                queue_heater_power(mcus, output, clock, result.power)?;
+                Ok(result)
+            }
+            Err(error @ HeaterError::TemperatureOutOfRange { .. }) => {
+                match queue_heater_power(mcus, output, clock, 0.0) {
+                    Ok(()) => Err(HeaterRuntimeError::Control(error)),
+                    Err(output_error) => Err(HeaterRuntimeError::SensorFault {
+                        source: error,
+                        output_error,
+                    }),
+                }
+            }
+            Err(error) => Err(HeaterRuntimeError::Control(error)),
+        }
+    }
+
     /// Reset controller history after a sensor reconnect or control-profile
     /// replacement. The requested target is intentionally retained.
     pub fn reset_feedback(&mut self) {
@@ -312,6 +392,33 @@ impl HeaterController {
         }
     }
 
+}
+
+fn queue_heater_power(
+    mcus: &McuRegistry,
+    output: &HeaterOutputPin,
+    clock: u32,
+    power: f64,
+) -> Result<(), HeaterRuntimeError> {
+    let power = power.clamp(0.0, 1.0);
+    match output.pwm {
+        HeaterPwmKind::Hardware => {
+            let value = (power * f64::from(u16::MAX)).round() as u16;
+            mcus.queue_hardware_pwm_out(
+                &output.mcu, output.queue_id, output.oid, clock, value,
+            )?;
+        }
+        HeaterPwmKind::Software { cycle_ticks } => {
+            if cycle_ticks == 0 {
+                return Err(HeaterRuntimeError::InvalidPwmCycleTicks);
+            }
+            let on_ticks = (power * f64::from(cycle_ticks)).round() as u32;
+            mcus.queue_software_pwm_out(
+                &output.mcu, output.queue_id, output.oid, clock, on_ticks,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
