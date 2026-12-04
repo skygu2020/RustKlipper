@@ -25,6 +25,14 @@ use crate::{JsonRpcRouter, WebSocketManager};
 const MAX_JSON_RPC_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WEBSOCKET_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 
+fn websocket_config() -> hyper_tungstenite::tungstenite::protocol::WebSocketConfig {
+    hyper_tungstenite::tungstenite::protocol::WebSocketConfig {
+        max_message_size: Some(MAX_WEBSOCKET_MESSAGE_BYTES),
+        max_frame_size: Some(MAX_WEBSOCKET_MESSAGE_BYTES),
+        ..Default::default()
+    }
+}
+
 /// Moonraker HTTP/WebSocket API listener.
 pub struct MoonrakerHttpServer {
     listener: TcpListener,
@@ -112,7 +120,10 @@ async fn handle_request(
             );
         }
 
-        return match hyper_tungstenite::upgrade(&mut request, None) {
+        // Apply limits in the WebSocket parser itself. Checking Message::Text
+        // after next() would be too late to prevent an oversized frame from
+        // being fully buffered by tungstenite.
+        return match hyper_tungstenite::upgrade(&mut request, Some(websocket_config())) {
             Ok((response, websocket)) => {
                 tokio::spawn(async move {
                     let _ = serve_websocket(websocket, router, websocket_manager).await;
@@ -289,6 +300,13 @@ mod tests {
         let mut response = Vec::new();
         stream.read_to_end(&mut response).await.unwrap();
         String::from_utf8(response).unwrap()
+    }
+
+    #[test]
+    fn websocket_parser_enforces_frame_and_message_limits() {
+        let config = websocket_config();
+        assert_eq!(config.max_message_size, Some(MAX_WEBSOCKET_MESSAGE_BYTES));
+        assert_eq!(config.max_frame_size, Some(MAX_WEBSOCKET_MESSAGE_BYTES));
     }
 
     #[tokio::test]
