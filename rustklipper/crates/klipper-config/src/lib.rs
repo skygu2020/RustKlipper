@@ -48,6 +48,12 @@ impl ConfigSection {
         self.index.contains_key(&name.to_ascii_lowercase())
     }
 
+    /// Return option names beginning with a prefix, preserving config order.
+    pub fn options_with_prefix(&self, prefix: &str) -> impl Iterator<Item = &str> {
+        self.options.iter().map(|option| option.name.as_str())
+            .filter(move |name| name.starts_with(prefix))
+    }
+
     pub fn options(&self) -> &[ConfigOption] { &self.options }
 
     pub fn prefixed_options(&self, prefix: &str) -> impl Iterator<Item = &ConfigOption> {
@@ -256,6 +262,12 @@ impl ConfigDocument {
         self.sections.iter().filter(move |section| section.name.starts_with(prefix))
     }
 
+    /// Return option names with a prefix from a named section, in source order.
+    pub fn options_with_prefix(&self, section: &str, prefix: &str) -> Vec<&str> {
+        self.section(section).map(|section| section.options_with_prefix(prefix).collect())
+            .unwrap_or_default()
+    }
+
     pub fn get(&self, section: &str, option: &str) -> Option<&str> {
         self.section(section)?.get(option)
     }
@@ -274,6 +286,29 @@ impl ConfigDocument {
         })
     }
 
+    /// Read an integer with an optional fallback and inclusive bounds.
+    pub fn get_i64_bounded(
+        &self, section: &str, option: &str, default: Option<i64>,
+        min: Option<i64>, max: Option<i64>,
+    ) -> Result<i64, ConfigValueError> {
+        let Some(raw) = self.get(section, option) else {
+            return default.ok_or_else(|| ConfigValueError::Missing {
+                section: section.to_owned(), option: option.to_owned(),
+            });
+        };
+        let value = raw.parse::<i64>().map_err(|_| ConfigValueError::Invalid {
+            section: section.to_owned(), option: option.to_owned(),
+            value: raw.to_owned(), expected: "integer",
+        })?;
+        if min.is_some_and(|bound| value < bound) || max.is_some_and(|bound| value > bound) {
+            return Err(ConfigValueError::Invalid {
+                section: section.to_owned(), option: option.to_owned(),
+                value: raw.to_owned(), expected: "integer within configured bounds",
+            });
+        }
+        Ok(value)
+    }
+
     pub fn get_f64(&self, section: &str, option: &str) -> Result<f64, ConfigValueError> {
         let value = self.get_required(section, option)?;
         let parsed: f64 = value.parse().map_err(|_| ConfigValueError::Invalid {
@@ -287,6 +322,47 @@ impl ConfigDocument {
             });
         }
         Ok(parsed)
+    }
+
+    /// Read a finite float with an optional fallback and inclusive bounds.
+    pub fn get_f64_bounded(
+        &self, section: &str, option: &str, default: Option<f64>,
+        min: Option<f64>, max: Option<f64>,
+    ) -> Result<f64, ConfigValueError> {
+        let Some(raw) = self.get(section, option) else {
+            return default.filter(|value| value.is_finite()
+                && !min.is_some_and(|bound| *value < bound)
+                && !max.is_some_and(|bound| *value > bound))
+                .ok_or_else(|| ConfigValueError::Missing {
+                    section: section.to_owned(), option: option.to_owned(),
+                });
+        };
+        let value = raw.parse::<f64>().ok().filter(|value| value.is_finite())
+            .ok_or_else(|| ConfigValueError::Invalid {
+                section: section.to_owned(), option: option.to_owned(),
+                value: raw.to_owned(), expected: "finite number",
+            })?;
+        if min.is_some_and(|bound| value < bound) || max.is_some_and(|bound| value > bound) {
+            return Err(ConfigValueError::Invalid {
+                section: section.to_owned(), option: option.to_owned(),
+                value: raw.to_owned(), expected: "number within configured bounds",
+            });
+        }
+        Ok(value)
+    }
+
+    /// Resolve a string-valued option through an explicit choice table.
+    pub fn get_choice<T: Clone>(
+        &self, section: &str, option: &str, choices: &[(&str, T)], default: Option<&str>,
+    ) -> Result<T, ConfigValueError> {
+        let value = self.get(section, option).or(default).ok_or_else(|| ConfigValueError::Missing {
+            section: section.to_owned(), option: option.to_owned(),
+        })?;
+        choices.iter().find(|(choice, _)| *choice == value).map(|(_, result)| result.clone())
+            .ok_or_else(|| ConfigValueError::Invalid {
+                section: section.to_owned(), option: option.to_owned(),
+                value: value.to_owned(), expected: "one of the configured choices",
+            })
     }
 
     /// Parse a comma-separated option, trimming whitespace around each item.
@@ -2203,6 +2279,35 @@ mod tests {
             Err(ConfigLoadError::RecursiveInclude { .. })
         ));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn bounded_numeric_getters_apply_defaults_and_inclusive_limits() {
+        let config = ConfigDocument::parse("[stepper]\ncount = 4\nratio = 0.75\n").unwrap();
+        assert_eq!(config.get_i64_bounded("stepper", "count", Some(2), Some(1), Some(4)).unwrap(), 4);
+        assert_eq!(config.get_i64_bounded("stepper", "missing", Some(3), Some(1), Some(4)).unwrap(), 3);
+        assert!(matches!(config.get_i64_bounded("stepper", "count", None, Some(5), None), Err(ConfigValueError::Invalid { .. })));
+        assert_eq!(config.get_f64_bounded("stepper", "ratio", None, Some(0.0), Some(1.0)).unwrap(), 0.75);
+        assert_eq!(config.get_f64_bounded("stepper", "absent", Some(0.5), Some(0.0), Some(1.0)).unwrap(), 0.5);
+        assert!(matches!(config.get_f64_bounded("stepper", "ratio", None, Some(0.8), None), Err(ConfigValueError::Invalid { .. })));
+    }
+
+    #[test]
+    fn choice_getter_validates_values_and_supports_defaults() {
+        let config = ConfigDocument::parse("[motor]\nmode = spread\n").unwrap();
+        let choices = [("spread", 1), ("stealth", 2)];
+        assert_eq!(config.get_choice("motor", "mode", &choices, None).unwrap(), 1);
+        assert_eq!(config.get_choice("motor", "missing", &choices, Some("stealth")).unwrap(), 2);
+        assert!(matches!(config.get_choice("motor", "mode", &[("quiet", 0)], None), Err(ConfigValueError::Invalid { .. })));
+    }
+
+    #[test]
+    fn prefix_option_lookup_preserves_option_order_and_is_case_insensitive() {
+        let config = ConfigDocument::parse("[stepper]\nposition_endstop = 1\nposition_min = 0\nrotation_distance = 40\nposition_max = 200\n").unwrap();
+        assert_eq!(config.options_with_prefix("stepper", "position_"), vec!["position_endstop", "position_min", "position_max"]);
+        assert_eq!(config.options_with_prefix("missing", "position_"), Vec::<&str>::new());
+        assert_eq!(config.options_with_prefix("stepper", "POSITION_"), Vec::<&str>::new());
     }
 
     #[test]
