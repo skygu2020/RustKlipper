@@ -2020,23 +2020,19 @@ impl Printer {
         match identify_result {
             Some(Ok(())) => {}
             Some(Err(error)) => {
-                self.mcu_identify_startups.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(normalized);
+                self.clear_mcu_identify_startup_for_session(normalized, &session);
                 return Err(McuRegistryError::SessionOperation {
                     name: normalized.to_owned(),
                     message: error.to_string(),
                 });
             }
             None => {
-                self.mcu_identify_startups.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(normalized);
+                self.clear_mcu_identify_startup_for_session(normalized, &session);
                 return Err(McuRegistryError::SessionNotFound { name: normalized.to_owned() });
             }
         }
         if !self.mcus.is_session_handle_current(normalized, &session) {
-            self.clear_mcu_startup_for(normalized);
+            self.clear_mcu_identify_startup_for_session(normalized, &session);
             return Err(McuRegistryError::SessionNotFound { name: normalized.to_owned() });
         }
         Ok(())
@@ -2387,6 +2383,21 @@ impl Printer {
         self.mcu_config_startups.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(name);
+    }
+
+    fn clear_mcu_identify_startup_for_session(
+        &self,
+        name: &str,
+        session: &Arc<Mutex<klipper_transport::ReliableSerialSession>>,
+    ) {
+        let mut pending = self.mcu_identify_startups.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let belongs_to_session = pending.get(name)
+            .and_then(|config| config.session.as_ref())
+            .is_some_and(|registered| Arc::ptr_eq(registered, session));
+        if belongs_to_session {
+            pending.remove(name);
+        }
     }
 
     fn start_clock_calibration_for_identified_mcus(
