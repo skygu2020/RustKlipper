@@ -1858,6 +1858,14 @@ impl Printer {
         self.gcode_dispatcher().command_help()
     }
 
+    /// Return the Klipper `gcode` status command map for the current printer state.
+    ///
+    /// Unlike `gcode_help()`, this excludes registered commands that are not
+    /// active until the printer becomes Ready.
+    pub fn gcode_status_commands(&self) -> HashMap<String, Option<String>> {
+        self.gcode_dispatcher().status_commands()
+    }
+
     /// Begin MCU dictionary discovery on one registered serial session.
     /// All subsequent identify chunks are requested by the transport session.
     pub fn start_mcu_identify(
@@ -3592,6 +3600,36 @@ mod tests {
         assert!(!printer.process_gcode_line("M999", true).unwrap().handler_found);
         printer.disconnect();
         assert!(!printer.process_gcode_line("M999", true).unwrap().handler_found);
+    }
+
+    #[test]
+    fn printer_gcode_status_commands_track_readiness_and_help() {
+        let printer = Printer::new();
+        printer
+            .register_gcode_command("base", "BASE_STATUS", true, Some("Base status"), |_| {
+                Ok(Vec::new())
+            })
+            .unwrap();
+        printer
+            .register_gcode_command("ready", "READY_STATUS", false, Some("Ready status"), |_| {
+                Ok(Vec::new())
+            })
+            .unwrap();
+        printer
+            .register_gcode_command("plain", "NO_STATUS_HELP", true, None, |_| {
+                Ok(Vec::new())
+            })
+            .unwrap();
+
+        let before_ready = printer.gcode_status_commands();
+        assert_eq!(before_ready.get("BASE_STATUS"), Some(&Some("Base status".to_owned())));
+        assert_eq!(before_ready.get("NO_STATUS_HELP"), Some(&None));
+        assert!(!before_ready.contains_key("READY_STATUS"));
+
+        printer.set_ready();
+        let ready = printer.gcode_status_commands();
+        assert!(ready.contains_key("READY_STATUS"));
+        assert_eq!(ready.get("READY_STATUS"), Some(&Some("Ready status".to_owned())));
     }
 
     #[test]
