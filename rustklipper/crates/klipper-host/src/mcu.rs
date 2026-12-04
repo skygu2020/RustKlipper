@@ -23,6 +23,8 @@ pub enum McuRegistryError {
     SessionOperation { name: String, message: String },
     #[error("MCU '{name}' has no installed identify dictionary")]
     DictionaryNotInstalled { name: String },
+    #[error("MCU '{name}' clock has not completed calibration")]
+    ClockNotCalibrated { name: String },
     #[error("MCU '{name}' identify dictionary does not define constant '{constant}'")]
     MissingIdentifyConstant { name: String, constant: String },
     #[error("MCU '{name}' identify constant '{constant}' is not a valid integer: '{value}'")]
@@ -441,6 +443,37 @@ impl McuRegistry {
         self.with_session(name, |session| session.is_disconnected())
     }
 
+    /// Convert a 32-bit MCU timer value to Klipper print-time seconds using
+    /// the clock regression owned by that exact MCU session.
+    ///
+    /// This must only be used after the startup clock calibration has
+    /// completed. The conversion extends timer wraparound before converting
+    /// to seconds; treating the raw u32 clock as host seconds is incorrect.
+    pub fn clock32_to_print_time(
+        &self,
+        name: &str,
+        clock: u32,
+    ) -> Result<f64, McuRegistryError> {
+        let name = normalize_mcu_name(name.to_owned())?;
+        let result = self.with_session(&name, |session| {
+            if !session.is_clock_calibrated() {
+                return Err(McuRegistryError::ClockNotCalibrated {
+                    name: name.clone(),
+                });
+            }
+            let sync = session.clock_sync().ok_or_else(|| {
+                McuRegistryError::ClockNotCalibrated {
+                    name: name.clone(),
+                }
+            })?;
+            Ok(sync.clock_to_print_time(sync.clock32_to_clock64(clock)))
+        });
+        match result {
+            Some(result) => result,
+            None => Err(McuRegistryError::SessionNotFound { name }),
+        }
+    }
+
     /// Read an integer constant from this MCU's installed identify dictionary.
     ///
     /// Constants are firmware-specific; the lookup is always performed against
@@ -794,6 +827,15 @@ fn normalize_mcu_name(name: String) -> Result<String, McuRegistryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_conversion_requires_a_registered_calibrated_mcu() {
+        let registry = McuRegistry::new();
+        assert!(matches!(
+            registry.clock32_to_print_time("mcu", 123),
+            Err(McuRegistryError::SessionNotFound { .. })
+        ));
+    }
 
     #[test]
     fn analog_in_event_decodes_little_endian_samples_and_backdates_each_sample() {
