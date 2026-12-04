@@ -1583,7 +1583,11 @@ impl Printer {
         }
         let mut dispatcher = self.gcode.lock().expect("gcode dispatcher lock poisoned");
         for command in commands {
-            dispatcher.unregister_command(&command);
+            // Component teardown is stronger than ordinary Klipper command
+            // unregistration: discard mux values and help metadata as well,
+            // otherwise reloading this component would collide with stale
+            // registrations from its previous instance.
+            dispatcher.remove_command(&command);
         }
         drop(dispatcher);
         self.notify_status_update("gcode");
@@ -3934,6 +3938,36 @@ mod tests {
         assert!(printer.process_gcode_line("SET_MODE MODE=quiet", true).unwrap().handler_found);
         assert!(printer.unload_component("heater"));
         assert!(!printer.process_gcode_line("SET_MODE MODE=quiet", true).unwrap().handler_found);
+    }
+
+    #[test]
+    fn unloading_component_allows_its_mux_command_to_be_registered_again() {
+        let printer = Printer::new();
+        for value in ["quiet", "fast"] {
+            printer
+                .register_component_mux_gcode_command(
+                    "heater", "SET_MODE", "MODE", Some(value), None, |_| {
+                        Ok(vec![DispatchEvent::Info("old".to_owned())])
+                    },
+                )
+                .unwrap();
+        }
+        printer.set_ready();
+        assert!(printer.unload_component("heater"));
+
+        for value in ["quiet", "fast"] {
+            printer
+                .register_component_mux_gcode_command(
+                    "heater", "SET_MODE", "MODE", Some(value), None, |_| {
+                        Ok(vec![DispatchEvent::Info("reloaded".to_owned())])
+                    },
+                )
+                .unwrap();
+        }
+        let outcome = printer.process_gcode_line("SET_MODE MODE=quiet", true).unwrap();
+        assert!(outcome.handler_found);
+        assert!(outcome.events.contains(&DispatchEvent::Info("reloaded".to_owned())));
+        assert!(!outcome.events.contains(&DispatchEvent::Info("old".to_owned())));
     }
 
     #[test]
