@@ -657,6 +657,10 @@ impl Printer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+        self.component_mcu_config_baselines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 
     fn lock_component_load(&self) -> MutexGuard<'_, ()> {
