@@ -249,6 +249,23 @@ impl VerifyHeater {
     pub fn config(&self) -> VerifyHeaterConfig { self.config }
     pub fn accumulated_error(&self) -> f64 { self.accumulated_error }
 
+    /// Run one verification tick and request printer shutdown on a failed
+    /// heating-progress check. The caller should invoke this from its heater
+    /// safety timer using the latest sensor reading.
+    pub fn check_with_shutdown(
+        &mut self,
+        printer: &crate::Printer,
+        eventtime: f64,
+        target: f64,
+        temperature: f64,
+    ) -> Result<bool, VerifyHeaterError> {
+        let result = self.check(eventtime, target, temperature);
+        if let Err(error @ VerifyHeaterError::InsufficientHeating { .. }) = &result {
+            printer.invoke_shutdown(format!("Heater verification failed: {error}"));
+        }
+        result
+    }
+
     /// Reset verification history after sensor reconnect or target disable.
     pub fn reset(&mut self) {
         self.last_check_time = None;
@@ -855,6 +872,21 @@ mod tests {
         assert_eq!(verify.accumulated_error(), 0.0);
         assert!(!verify.check(20.0, 0.0, 30.0).unwrap());
         assert_eq!(verify.accumulated_error(), 0.0);
+    }
+
+    #[test]
+    fn verify_heater_requests_printer_shutdown_when_heating_fails() {
+        let printer = crate::Printer::new();
+        let mut verify = VerifyHeater::new(VerifyHeaterConfig {
+            max_error: 10.0, check_gain_time: 1.0, heating_gain: 1.0, hysteresis: 2.0,
+        }).unwrap();
+        verify.check(0.0, 100.0, 20.0).unwrap();
+        assert!(matches!(
+            verify.check_with_shutdown(&printer, 1.0, 100.0, 20.0),
+            Err(VerifyHeaterError::InsufficientHeating { .. })
+        ));
+        assert!(printer.is_shutdown());
+        assert!(printer.state_message().contains("Heater verification failed"));
     }
 
     #[test]
