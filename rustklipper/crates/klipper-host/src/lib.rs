@@ -379,7 +379,7 @@ impl ComponentRegistry {
         let usage_transaction = printer.config_usage.begin_transaction();
         let tracked = printer.config_usage.track_section(section);
         let object_transaction = printer.begin_object_registration_transaction();
-        let mcu_config_transaction = printer.begin_mcu_config_registration_transaction();
+        let mcu_config_transaction = printer.begin_mcu_config_registration_transaction(name);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             (entry.factory)(printer, &tracked)
         }));
@@ -486,12 +486,17 @@ impl ComponentRegistry {
 
 struct McuConfigRegistrationTransaction<'a> {
     printer: &'a Printer,
+    component: String,
     snapshot: BTreeMap<String, HostMcuConfigBuilder>,
     completed: bool,
 }
 
 impl McuConfigRegistrationTransaction<'_> {
     fn commit(mut self) {
+        self.printer.component_mcu_config_baselines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(self.component.clone(), self.snapshot.clone());
         self.completed = true;
     }
 }
@@ -546,6 +551,7 @@ pub struct Printer {
     connection_generation: AtomicU64,
     mcus: McuRegistry,
     mcu_config_builders: Mutex<BTreeMap<String, HostMcuConfigBuilder>>,
+    component_mcu_config_baselines: Mutex<HashMap<String, BTreeMap<String, HostMcuConfigBuilder>>>,
     mcu_clock_startups: Mutex<HashMap<String, PendingMcuClockStartup>>,
     mcu_identify_startups: Mutex<HashMap<String, McuStartupQueueConfig>>,
     mcu_config_startups: Mutex<HashMap<String, PendingMcuConfigStartup>>,
@@ -588,6 +594,7 @@ impl Printer {
             connection_generation: AtomicU64::new(0),
             mcus: McuRegistry::new(),
             mcu_config_builders: Mutex::new(BTreeMap::new()),
+            component_mcu_config_baselines: Mutex::new(HashMap::new()),
             mcu_clock_startups: Mutex::new(HashMap::new()),
             mcu_identify_startups: Mutex::new(HashMap::new()),
             mcu_config_startups: Mutex::new(HashMap::new()),
@@ -605,13 +612,17 @@ impl Printer {
         }
     }
 
-    fn begin_mcu_config_registration_transaction(&self) -> McuConfigRegistrationTransaction<'_> {
+    fn begin_mcu_config_registration_transaction(
+        &self,
+        component: &str,
+    ) -> McuConfigRegistrationTransaction<'_> {
         let snapshot = self.mcu_config_builders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         McuConfigRegistrationTransaction {
             printer: self,
+            component: component.to_owned(),
             snapshot,
             completed: false,
         }
@@ -1567,7 +1578,27 @@ impl Printer {
             .lock()
             .expect("loaded component lock poisoned")
             .remove(section);
-        removed_commands || removed_mcu_handlers || removed_component
+        let config_baseline = self.component_mcu_config_baselines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(section);
+        let removed_mcu_config = if let Some(baseline) = config_baseline {
+            let mut builders = self.mcu_config_builders
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (mcu, builder) in builders.iter_mut() {
+                if let Some(snapshot) = baseline.get(mcu) {
+                    builder.rollback_contributions_since(snapshot);
+                } else {
+                    builder.rollback_contributions_since(&HostMcuConfigBuilder::default());
+                }
+            }
+            builders.retain(|_, builder| !builder.is_empty());
+            true
+        } else {
+            false
+        };
+        removed_commands || removed_mcu_handlers || removed_component || removed_mcu_config
     }
 
     fn remove_component_gcode_commands(&self, component: &str) -> bool {
