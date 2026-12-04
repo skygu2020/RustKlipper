@@ -773,6 +773,7 @@ impl Printer {
         self.connection_initialized.store(false, Ordering::SeqCst);
         self.config_usage.clear();
         self.clear_mcu_config_builders();
+        self.clear_mcu_startups();
         self.clear_component_mcu_message_handlers();
         let mut component_gcode = self
             .component_gcode
@@ -2232,6 +2233,22 @@ impl Printer {
         (errors, configured)
     }
 
+    /// Drop every pending startup waiter/configuration when the installed
+    /// printer configuration is replaced. This must happen before old MCU
+    /// sessions are cleared so no stale coordinator can be observed by a new
+    /// connection attempt using the same MCU name.
+    fn clear_mcu_startups(&self) {
+        self.mcu_identify_startups.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.mcu_clock_startups.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.mcu_config_startups.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
     fn clear_mcu_startup_for(&self, name: &str) {
         self.mcu_identify_startups.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2621,6 +2638,31 @@ mod tests {
     use super::*;
     use klipper_gcode::DispatchEvent;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[test]
+    fn config_reinstall_clears_all_managed_mcu_startup_state() {
+        let printer = Printer::new();
+        printer.mcu_identify_startups.lock().unwrap().insert(
+            "mcu".to_owned(),
+            McuStartupQueueConfig { uptime_queue_id: 2, periodic_clock_queue_id: 3 },
+        );
+        let router = klipper_transport::ResponseRouter::new();
+        let clock_waiter = router.register("uptime", None);
+        printer.mcu_clock_startups.lock().unwrap().insert(
+            "mcu".to_owned(),
+            PendingMcuClockStartup {
+                queue_id: 2,
+                kind: McuClockWaitKind::Uptime,
+                waiter: clock_waiter,
+            },
+        );
+
+        printer.install_config(ConfigDocument::parse("[printer]\\n").unwrap());
+
+        assert!(printer.mcu_identify_startups.lock().unwrap().is_empty());
+        assert!(printer.mcu_clock_startups.lock().unwrap().is_empty());
+        assert!(printer.mcu_config_startups.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn managed_mcu_clock_startup_reports_missing_session() {
