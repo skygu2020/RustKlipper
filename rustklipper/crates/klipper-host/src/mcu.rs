@@ -187,6 +187,45 @@ impl McuRegistry {
         session_handle_is_current(state.sessions.get(name), Some(handle))
     }
 
+    /// Access a session only when the supplied handle is still registered
+    /// under the requested name. The callback always receives that exact
+    /// handle, never a replacement session registered during a reconnect.
+    pub fn with_session_handle<R>(
+        &self,
+        name: &str,
+        handle: &Arc<Mutex<ReliableSerialSession>>,
+        callback: impl FnOnce(&mut ReliableSerialSession) -> R,
+    ) -> Option<R> {
+        let name = lookup_mcu_name(name)?;
+        if !self.is_session_handle_current(name, handle) {
+            return None;
+        }
+        match handle.lock() {
+            Ok(mut guard) => {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    callback(&mut guard)
+                })) {
+                    Ok(result) => Some(result),
+                    Err(payload) => {
+                        guard.mark_disconnected();
+                        drop(guard);
+                        let mut state = self.lock_state();
+                        remove_session_if_same(&mut state.sessions, name, handle);
+                        std::panic::resume_unwind(payload)
+                    }
+                }
+            }
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                guard.mark_disconnected();
+                drop(guard);
+                let mut state = self.lock_state();
+                remove_session_if_same(&mut state.sessions, name, handle);
+                None
+            }
+        }
+    }
+
     pub fn with_session<R>(
         &self,
         name: &str,
