@@ -179,7 +179,7 @@ mod tests {
         let ntc = TemperatureTable::new([(0.1, 200.0), (0.5, 100.0), (0.9, 0.0)]).unwrap();
         assert_eq!(ntc.temperature_celsius(0.3).unwrap(), 150.0);
         let ptc = TemperatureTable::new([(0.1, -20.0), (0.5, 30.0), (0.9, 80.0)]).unwrap();
-        assert_eq!(ptc.temperature_celsius(0.7).unwrap(), 55.0);
+        assert!((ptc.temperature_celsius(0.7).unwrap() - 55.0).abs() < 1e-10);
         assert_eq!(ptc.temperature_celsius(0.5).unwrap(), 30.0);
     }
 
