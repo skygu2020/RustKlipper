@@ -977,16 +977,24 @@ impl<'a> TrackedConfigSection<'a> {
     }
 
     /// Record a deprecation warning when the option exists in this section.
+    ///
+    /// A value-specific deprecation only applies when the configured value
+    /// matches. Looking up the option also marks it as consumed, including
+    /// when its value is not the deprecated one.
     pub fn deprecate(
         &self,
         option: &str,
         value: Option<&str>,
         message: Option<&str>,
     ) {
-        if self.has_option(option) {
-            self.tracker
-                .deprecate(&self.section.name, option, value, message);
+        let Some(configured) = self.get(option) else {
+            return;
+        };
+        if value.is_some_and(|deprecated| deprecated != configured) {
+            return;
         }
+        self.tracker
+            .deprecate(&self.section.name, option, value, message);
     }
 
     /// Read an option or return a default; a supplied default counts as used.
@@ -2083,6 +2091,31 @@ mod tests {
         stepper.get_required("pin").unwrap();
 
         assert!(tracker.validate_all(&config, &["PRINTER".to_owned(), "stepper_x".to_owned()]).is_empty());
+    }
+
+    #[test]
+    fn value_deprecation_only_warns_for_matching_value_and_tracks_the_read() {
+        let config = ConfigDocument::parse(
+            "[printer]\nkinematics = corexy\nold_option = legacy\n",
+        ).unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let section = tracker.track_section(config.section("printer").unwrap());
+
+        section.deprecate("kinematics", Some("cartesian"), None);
+        assert!(tracker.warnings().is_empty());
+        assert_eq!(tracker.unused_options(&config).len(), 1);
+        assert_eq!(tracker.unused_options(&config)[0].option, "old_option");
+
+        section.deprecate("kinematics", Some("corexy"), Some("Use the new selector"));
+        assert_eq!(tracker.warnings().len(), 1);
+        assert_eq!(tracker.warnings()[0].kind, ConfigWarningKind::DeprecatedValue);
+        assert_eq!(tracker.warnings()[0].value.as_deref(), Some("corexy"));
+        assert_eq!(tracker.warnings()[0].message, "Use the new selector");
+        assert_eq!(tracker.unused_options(&config).len(), 1);
+
+        section.deprecate("old_option", None, None);
+        assert_eq!(tracker.warnings().len(), 2);
+        assert!(tracker.unused_options(&config).is_empty());
     }
 
     #[test]
