@@ -1102,6 +1102,7 @@ impl Printer {
             .lock()
             .expect("gcode dispatcher lock poisoned")
             .set_not_ready("Printer is not ready");
+        self.notify_status_update("gcode");
     }
 
     pub fn set_ready(&self) {
@@ -1126,6 +1127,7 @@ impl Printer {
             .lock()
             .expect("gcode dispatcher lock poisoned")
             .set_ready();
+        self.notify_status_update("gcode");
         drop(_lifecycle_guard);
         self.send_event(PrinterEvent::Ready);
     }
@@ -1368,6 +1370,11 @@ impl Printer {
     /// its snapshot through `objects/query` after a lag notification.
     pub fn subscribe_status_updates(&self) -> tokio::sync::broadcast::Receiver<String> {
         self.status_updates.subscribe()
+    }
+
+    /// Notify Klippy API subscribers that a published status object changed.
+    pub fn notify_status_update(&self, name: &str) {
+        let _ = self.status_updates.send(name.to_owned());
     }
 
     /// Register a JSON-backed status object for Klippy API queries.
@@ -1720,10 +1727,14 @@ impl Printer {
             + Sync
             + 'static,
     {
-        self.gcode
+        let result = self.gcode
             .lock()
             .expect("gcode dispatcher lock poisoned")
-            .register_command(command, available_before_ready, help, handler)
+            .register_command(command, available_before_ready, help, handler);
+        if result.is_ok() {
+            self.notify_status_update("gcode");
+        }
+        result
     }
 
     pub fn register_mux_gcode_command<F>(
@@ -1740,10 +1751,14 @@ impl Printer {
             + Sync
             + 'static,
     {
-        self.gcode
+        let result = self.gcode
             .lock()
             .expect("gcode dispatcher lock poisoned")
-            .register_mux_command(command, key, value, help, handler)
+            .register_mux_command(command, key, value, help, handler);
+        if result.is_ok() {
+            self.notify_status_update("gcode");
+        }
+        result
     }
 
     /// Register a command owned by one component and remove it automatically
@@ -1827,6 +1842,7 @@ impl Printer {
             .entry(component.to_owned())
             .or_default()
             .insert(command.to_owned());
+        self.notify_status_update("gcode");
         Ok(())
     }
 
@@ -1845,6 +1861,9 @@ impl Printer {
             commands.remove(command);
         }
         ownership.retain(|_, commands| !commands.is_empty());
+        if removed {
+            self.notify_status_update("gcode");
+        }
         removed
     }
 
