@@ -269,6 +269,8 @@ pub enum PrinterError {
     AnalogInObjectNotFound { mcu: String, object: String },
     #[error("ADC accumulated full-scale value overflows u16 (sample_count={sample_count}, ADC_MAX={adc_max})")]
     AnalogInScaleOverflow { sample_count: u8, adc_max: u16 },
+    #[error("failed to read MCU '{mcu}' identify constant '{constant}': {message}")]
+    McuIdentifyConstant { mcu: String, constant: String, message: String },
 }
 
 type ComponentFactory = Arc<
@@ -2847,6 +2849,60 @@ impl Printer {
         F: Fn(&McuAnalogInReport, &[McuAnalogInReading]) + Send + Sync + 'static,
     {
         let mcu = mcu.trim();
+        let builder = self.mcu_config_builder_snapshot(mcu).ok_or_else(|| {
+            PrinterError::AnalogInObjectNotFound {
+                mcu: mcu.to_owned(),
+                object: object.to_owned(),
+            }
+        })?;
+        let config = builder.analog_in_config(object).ok_or_else(|| {
+            PrinterError::AnalogInObjectNotFound {
+                mcu: mcu.to_owned(),
+                object: object.to_owned(),
+            }
+        })?;
+        let max_accumulated_value = u16::try_from(
+            u32::from(config.sample_count) * u32::from(adc_max),
+        ).map_err(|_| PrinterError::AnalogInScaleOverflow {
+            sample_count: config.sample_count,
+            adc_max,
+        })?;
+        self.register_component_mcu_analog_in_handler(
+            component,
+            mcu,
+            config.oid,
+            config.sample_ticks,
+            max_accumulated_value,
+            handler,
+        )
+    }
+
+    /// Register a component-owned ADC stream using both sampling metadata
+    /// and ADC_MAX from the same MCU's installed identify dictionary.
+    ///
+    /// The accumulated scale is derived as sample_count * ADC_MAX, matching
+    /// Klipper's ADC normalization without requiring callers to duplicate
+    /// firmware-specific constants.
+    pub fn register_component_mcu_analog_in_handler_from_identify<F>(
+        &self,
+        component: &str,
+        mcu: &str,
+        object: &str,
+        handler: F,
+    ) -> Result<u64, PrinterError>
+    where
+        F: Fn(&McuAnalogInReport, &[McuAnalogInReading]) + Send + Sync + 'static,
+    {
+        let mcu = mcu.trim();
+        let adc_max = self.mcus.identify_constant_u16(mcu, "ADC_MAX")
+            .map_err(|error| PrinterError::McuIdentifyConstant {
+                mcu: mcu.to_owned(),
+                constant: "ADC_MAX".to_owned(),
+                message: error.to_string(),
+            })?;
+        if adc_max == 0 {
+            return Err(PrinterError::InvalidAnalogInScale);
+        }
         let builder = self.mcu_config_builder_snapshot(mcu).ok_or_else(|| {
             PrinterError::AnalogInObjectNotFound {
                 mcu: mcu.to_owned(),
