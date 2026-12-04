@@ -231,6 +231,9 @@ impl HeaterController {
         if self.last_temp_time.is_some_and(|previous| timestamp <= previous) {
             return Err(HeaterError::NonMonotonicReading);
         }
+        let previous_time = self.last_temp_time;
+        let dt = previous_time.map(|previous| timestamp - previous).unwrap_or(0.0);
+        let previous_smoothed = self.smoothed_temp;
         self.last_temp_time = Some(timestamp);
         self.last_temp = Some(temperature);
         if temperature < self.config.min_temp || temperature > self.config.max_temp {
@@ -242,34 +245,26 @@ impl HeaterController {
             });
         }
 
-        let smoothed = match (self.smoothed_temp, self.last_temp_time) {
-            (Some(previous), Some(_)) => {
-                let previous_time = self.last_smoothing_time.replace(timestamp).unwrap_or(timestamp);
-                let dt = timestamp - previous_time;
+        let smoothed = match previous_smoothed {
+            Some(previous) => {
                 let adjust = (dt / self.config.smooth_time).min(1.0);
                 previous + (temperature - previous) * adjust
             }
-            _ => {
-                self.last_smoothing_time = Some(timestamp);
-                temperature
-            }
+            None => temperature,
         };
-        self.smoothed_temp = Some(smoothed);
+
 
         let power = if self.target_temp <= 0.0 {
             0.0
         } else {
             match &mut self.control {
                 ControlState::Pid(pid) => {
-                    let dt = self.last_control_time
-                        .replace(timestamp)
-                        .map(|previous| timestamp - previous);
-                    let derivative = match (pid.last_temp, dt) {
-                        (Some(previous), Some(dt)) if dt > 0.0 => (smoothed - previous) / dt,
+                    let derivative = match (pid.last_temp, previous_time) {
+                        (Some(previous), Some(_)) if dt > 0.0 => (smoothed - previous) / dt,
                         _ => 0.0,
                     };
                     let error = self.target_temp - smoothed;
-                    if let Some(dt) = dt {
+                    if previous_time.is_some() {
                         pid.integral += error * dt;
                     }
                     // Anti-windup: integral contribution is bounded to the
@@ -303,8 +298,6 @@ impl HeaterController {
     /// replacement. The requested target is intentionally retained.
     pub fn reset_feedback(&mut self) {
         self.last_temp_time = None;
-        self.last_control_time = None;
-        self.last_smoothing_time = None;
         self.last_temp = None;
         self.smoothed_temp = None;
         self.last_power = 0.0;
@@ -317,8 +310,6 @@ impl HeaterController {
         }
     }
 
-    last_smoothing_time: Option<f64>,
-    last_control_time: Option<f64>,
 }
 
 #[cfg(test)]
