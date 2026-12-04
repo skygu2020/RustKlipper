@@ -56,6 +56,45 @@ impl HostMcuConfigBuilder {
         self.oids.count()
     }
 
+    /// Remove declarations introduced after a component-registration snapshot.
+    ///
+    /// Existing OID numbers are never renumbered. Command removal uses a
+    /// multiset difference so duplicate command text contributed by another
+    /// component remains present.
+    pub fn rollback_contributions_since(&mut self, baseline: &Self) {
+        self.oids.release_allocations_since(&baseline.oids);
+        self.pins.rollback_declarations_since(&baseline.pins);
+
+        fn remove_added(current: &mut Vec<String>, baseline: &[String]) {
+            let mut retained = vec![false; baseline.len()];
+            current.retain(|line| {
+                if let Some(index) = baseline.iter().enumerate()
+                    .find_map(|(index, original)| {
+                        (!retained[index] && original == line).then_some(index)
+                    })
+                {
+                    retained[index] = true;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+
+        remove_added(&mut self.config_lines, &baseline.config_lines);
+        remove_added(&mut self.restart_lines, &baseline.restart_lines);
+        remove_added(&mut self.init_lines, &baseline.init_lines);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.oids.count() == 0
+            && self.pins.aliases().is_empty()
+            && self.pins.reserved().is_empty()
+            && self.config_lines.is_empty()
+            && self.restart_lines.is_empty()
+            && self.init_lines.is_empty()
+    }
+
     pub fn alias_pin(
         &mut self,
         alias: impl Into<String>,
@@ -132,6 +171,31 @@ mod tests {
             },
             "responses": {}
         }"#).unwrap()
+    }
+
+    #[test]
+    fn builder_rolls_back_only_contributions_added_after_snapshot() {
+        let mut builder = HostMcuConfigBuilder::new(true);
+        builder.allocate_oid("heater").unwrap();
+        builder.add_config_command("config_heater oid=0");
+        builder.alias_pin("HEATER", "PA0").unwrap();
+        let baseline = builder.clone();
+
+        builder.allocate_oid("fan").unwrap();
+        builder.add_config_command("config_fan oid=1");
+        builder.add_config_command("config_fan oid=1");
+        builder.add_restart_command("restart_fan oid=1");
+        builder.reserve_pin("PA1", "fan").unwrap();
+        builder.alias_pin("FAN", "PA1").unwrap();
+
+        builder.rollback_contributions_since(&baseline);
+
+        assert_eq!(builder.oid("heater"), Some(0));
+        assert_eq!(builder.oid("fan"), None);
+        assert_eq!(builder.config_commands(), &["config_heater oid=0".to_owned()]);
+        assert!(builder.restart_commands().is_empty());
+        assert_eq!(builder.pins.aliases(), baseline.pins.aliases());
+        assert_eq!(builder.pins.reserved(), baseline.pins.reserved());
     }
 
     #[test]
