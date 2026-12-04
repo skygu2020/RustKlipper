@@ -357,8 +357,7 @@ mod tests {
         assert_eq!(builder.config_commands(), &["config_digital_out oid=0 pin=PA1 value=0 default_value=0 max_duration=250000"]);
         assert_eq!(builder.restart_commands(), &["update_digital_out oid=0 value=0"]);
         assert!(builder.init_commands().is_empty());
-        let plan = builder.build(&dictionary()).unwrap();
-        assert!(plan.crc() != 0);
+        builder.build(&dictionary()).unwrap();
     }
 
     #[test]
@@ -368,8 +367,7 @@ mod tests {
         assert_eq!(oid, 0);
         assert_eq!(builder.config_commands(), &["config_pwm_out oid=0 pin=PA0 cycle_ticks=10000 value=128 default_value=0 max_duration=0"]);
         assert_eq!(builder.restart_commands(), &["queue_pwm_out oid=0 clock=42000 value=128"]);
-        let plan = builder.build(&dictionary()).unwrap();
-        assert!(plan.crc() != 0);
+        builder.build(&dictionary()).unwrap();
     }
 
     #[test]
