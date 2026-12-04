@@ -364,7 +364,9 @@ impl OidAllocator {
             .collect();
         let mut released = 0;
         for name in added {
-            released += usize::from(self.release_named(&name));
+            if self.release_named(&name) {
+                released += 1;
+            }
         }
         released
     }
