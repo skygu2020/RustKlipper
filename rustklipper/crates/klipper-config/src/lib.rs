@@ -2897,7 +2897,7 @@ mod tests {
     #[test]
     fn typed_recursive_lists_cover_numeric_parsing_and_tracked_defaults() {
         let config = ConfigDocument::parse(
-            "[probe]\\nints = 1, 2; 3, 4\\nfloats = 0.5, 1.5; 2.5, 3.5\\n"
+            "[probe]\nints = 1, 2; 3, 4\nfloats = 0.5, 1.5; 2.5, 3.5\n"
         ).unwrap();
         assert_eq!(
             config.get_i64_lists_recursive("probe", "ints", &[',', ';'], Some(2)).unwrap(),
