@@ -68,6 +68,7 @@ impl KlippyApiRequest {
 pub struct KlippyApiCodec {
     buffer: Vec<u8>,
     max_message_size: usize,
+    recovering_discard: bool,
 }
 
 impl Default for KlippyApiCodec {
@@ -78,11 +79,41 @@ impl Default for KlippyApiCodec {
 
 impl KlippyApiCodec {
     pub fn new(max_message_size: usize) -> Self {
-        Self { buffer: Vec::new(), max_message_size }
+        Self { buffer: Vec::new(), max_message_size, recovering_discard: false }
     }
 
     pub fn buffered_len(&self) -> usize { self.buffer.len() }
-    pub fn is_empty(&self) -> bool { self.buffer.is_empty() }
+    pub fn is_empty(&self) -> bool { self.buffer.is_empty() && !self.recovering_discard }
+
+    /// Decode frames independently, retaining valid frames around malformed or
+    /// oversized input. Oversized frames are discarded through their ETX byte
+    /// so the following frame remains correctly aligned.
+    pub fn push_recovering(&mut self, bytes: &[u8]) -> Vec<Result<Value, KlippyApiCodecError>> {
+        let mut frames = Vec::new();
+        for byte in bytes {
+            if self.recovering_discard {
+                if *byte == MESSAGE_TERMINATOR {
+                    self.recovering_discard = false;
+                }
+                continue;
+            }
+            if *byte == MESSAGE_TERMINATOR {
+                let parsed = serde_json::from_slice::<Value>(&self.buffer)
+                    .map_err(|error| KlippyApiCodecError::InvalidJson(error.to_string()));
+                self.buffer.clear();
+                frames.push(parsed);
+            } else if self.buffer.len() == self.max_message_size {
+                self.buffer.clear();
+                self.recovering_discard = true;
+                frames.push(Err(KlippyApiCodecError::MessageTooLarge {
+                    limit: self.max_message_size,
+                }));
+            } else {
+                self.buffer.push(*byte);
+            }
+        }
+        frames
+    }
 
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Value>, KlippyApiCodecError> {
         let mut messages = Vec::new();
@@ -828,7 +859,11 @@ where
             };
         }
 
-        for message in codec.push(&chunk[..count])? {
+        for decoded in codec.push_recovering(&chunk[..count]) {
+            let Ok(message) = decoded else {
+                // A malformed frame is isolated; continue with the next ETX-delimited request.
+                continue;
+            };
             if let Some(response) = dispatcher.dispatch_value(message) {
                 let encoded = KlippyApiCodec::encode(&response)?;
                 stream.write_all(&encoded)?;
@@ -842,6 +877,31 @@ where
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn recovering_decoder_keeps_valid_frames_around_malformed_json() {
+        let mut codec = KlippyApiCodec::default();
+        let mut input = KlippyApiCodec::encode(&json!({"id":1,"method":"first"})).unwrap();
+        input.extend_from_slice(b"{broken}\\x03");
+        input.extend(KlippyApiCodec::encode(&json!({"id":2,"method":"last"})).unwrap());
+        let frames = codec.push_recovering(&input);
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0], Ok(json!({"id":1,"method":"first"})));
+        assert!(matches!(frames[1], Err(KlippyApiCodecError::InvalidJson(_))));
+        assert_eq!(frames[2], Ok(json!({"id":2,"method":"last"})));
+        assert!(codec.is_empty());
+    }
+
+    #[test]
+    fn recovering_decoder_discards_oversized_frame_across_chunks() {
+        let mut codec = KlippyApiCodec::new(4);
+        assert!(codec.push_recovering(b"12345").iter().any(|frame|
+            matches!(frame, Err(KlippyApiCodecError::MessageTooLarge { limit: 4 }))));
+        assert!(!codec.is_empty());
+        let frames = codec.push_recovering(b"678\\x03{}\\x03");
+        assert_eq!(frames, vec![Ok(json!({}))]);
+        assert!(codec.is_empty());
+    }
 
     #[test]
     fn decodes_message_split_across_chunks() {
@@ -1745,7 +1805,12 @@ where
                     };
                 }
 
-                for message in codec.push(&chunk[..count])? {
+                for decoded in codec.push_recovering(&chunk[..count]) {
+                    let Ok(message) = decoded else {
+                        // Match WebHooks behavior: discard a malformed request without
+                        // terminating the client connection or losing later valid frames.
+                        continue;
+                    };
                     let method = message.get("method").and_then(Value::as_str);
                     let output_template_request = if method == Some("gcode/subscribe_output") {
                         let params = message.get("params").cloned().unwrap_or_else(|| Value::Object(Map::new()));
