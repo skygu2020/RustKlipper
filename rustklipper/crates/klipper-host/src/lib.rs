@@ -493,10 +493,14 @@ struct McuConfigRegistrationTransaction<'a> {
 
 impl McuConfigRegistrationTransaction<'_> {
     fn commit(mut self) {
+        let after = self.printer.mcu_config_builders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         self.printer.component_mcu_config_baselines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(self.component.clone(), self.snapshot.clone());
+            .insert(self.component.clone(), (self.snapshot.clone(), after));
         self.completed = true;
     }
 }
@@ -551,7 +555,7 @@ pub struct Printer {
     connection_generation: AtomicU64,
     mcus: McuRegistry,
     mcu_config_builders: Mutex<BTreeMap<String, HostMcuConfigBuilder>>,
-    component_mcu_config_baselines: Mutex<HashMap<String, BTreeMap<String, HostMcuConfigBuilder>>>,
+    component_mcu_config_baselines: Mutex<HashMap<String, (BTreeMap<String, HostMcuConfigBuilder>, BTreeMap<String, HostMcuConfigBuilder>)>>,
     mcu_clock_startups: Mutex<HashMap<String, PendingMcuClockStartup>>,
     mcu_identify_startups: Mutex<HashMap<String, McuStartupQueueConfig>>,
     mcu_config_startups: Mutex<HashMap<String, PendingMcuConfigStartup>>,
@@ -1586,16 +1590,15 @@ impl Printer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(section);
-        let removed_mcu_config = if let Some(baseline) = config_baseline {
+        let removed_mcu_config = if let Some((baseline, after)) = config_baseline {
             let mut builders = self.mcu_config_builders
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (mcu, builder) in builders.iter_mut() {
-                if let Some(snapshot) = baseline.get(mcu) {
-                    builder.rollback_contributions_since(snapshot);
-                } else {
-                    builder.rollback_contributions_since(&HostMcuConfigBuilder::default());
-                }
+                let empty = HostMcuConfigBuilder::default();
+                let before = baseline.get(mcu).unwrap_or(&empty);
+                let contribution = after.get(mcu).unwrap_or(before);
+                builder.remove_contributions_between(before, contribution);
             }
             builders.retain(|_, builder| !builder.is_empty());
             true
