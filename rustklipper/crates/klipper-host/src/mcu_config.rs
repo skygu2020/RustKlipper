@@ -476,7 +476,7 @@ mod tests {
     fn software_pwm_rejects_invalid_pulse_and_unsafe_watchdog_values_transactionally() {
         let mut builder = HostMcuConfigBuilder::new(true);
         assert!(matches!(builder.add_software_pwm_out("bad_pulse", "PA0", 100, 101, false, 0, 0), Err(McuObjectConfigError::InvalidPwmOnTicks { .. })));
-        assert!(matches!(builder.add_software_pwm_out("unsafe", "PA0", 100, 25, false, 1, 0), Err(McuObjectConfigError::UnsafeDigitalOutDuration)));
+        assert!(matches!(builder.add_software_pwm_out("unsafe", "PA0", 100, 25, true, 1, 0), Err(McuObjectConfigError::UnsafeDigitalOutDuration)));
         assert_eq!(builder.oid_count(), 0);
         assert!(builder.config_commands().is_empty());
         assert!(builder.init_commands().is_empty());
