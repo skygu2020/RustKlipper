@@ -136,7 +136,7 @@ enum McuClockWaitKind {
     Clock,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct McuStartupQueueConfig {
     uptime_queue_id: u64,
     periodic_clock_queue_id: u64,
