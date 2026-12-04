@@ -151,9 +151,22 @@ impl FrameDecoder {
     pub fn rejected_frames(&self) -> u64 { self.rejected_frames }
     pub fn buffered_len(&self) -> usize { self.buffer.len() }
 
+    /// Feed an arbitrary serial read into the decoder.
+    ///
+    /// Large reads are processed in bounded slices. Since an incomplete
+    /// candidate frame can never exceed MESSAGE_MAX bytes, this prevents a
+    /// single oversized read from being copied wholesale into the decoder's
+    /// retained buffer.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<Frame> {
-        self.buffer.extend_from_slice(bytes);
         let mut frames = Vec::new();
+        for chunk in bytes.chunks(MESSAGE_MAX) {
+            self.buffer.extend_from_slice(chunk);
+            self.decode_buffer(&mut frames);
+        }
+        frames
+    }
+
+    fn decode_buffer(&mut self, frames: &mut Vec<Frame>) {
         loop {
             if self.buffer.len() < MESSAGE_HEADER_SIZE { break; }
             let len = self.buffer[0] as usize;
@@ -217,7 +230,6 @@ impl FrameDecoder {
                 }
             }
         }
-        frames
     }
 
     pub fn clear(&mut self) {
@@ -255,6 +267,15 @@ pub fn check_frame(frame: &[u8]) -> Result<usize, ProtocolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_reads_are_processed_in_bounded_slices() {
+        let mut decoder = FrameDecoder::new();
+        let noise = vec![0u8; 1024 * 1024];
+        assert!(decoder.push(&noise).is_empty());
+        assert!(decoder.buffered_len() < MESSAGE_MAX);
+        assert!(decoder.discarded_bytes() >= noise.len() as u64);
+    }
 
     #[test]
     fn signed_integer_round_trip_boundaries() {
