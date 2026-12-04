@@ -5,6 +5,7 @@
 //! over sampling cadence and sensor lifecycle.
 
 use thiserror::Error;
+use std::collections::VecDeque;
 
 /// Invalid thermistor configuration or ADC sample.
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -25,6 +26,10 @@ pub enum TemperatureError {
     InvalidTableTemperature,
     #[error("ADC fraction {value} is outside calibration range {min}..={max}")]
     OutsideCalibrationRange { value: f64, min: f64, max: f64 },
+    #[error("temperature sampling window must contain at least one sample")]
+    InvalidSampleWindow,
+    #[error("temperature sample must be finite; got {0}")]
+    InvalidTemperatureSample(f64),
 }
 
 /// Beta-model NTC thermistor conversion.
@@ -139,6 +144,104 @@ impl TemperatureTable {
     }
 }
 
+/// One accepted temperature sample in MCU clock order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TemperatureSample {
+    pub clock: u32,
+    pub temperature_celsius: f64,
+}
+
+/// Rolling statistics over the most recent accepted temperature samples.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TemperatureSnapshot {
+    pub latest: TemperatureSample,
+    pub minimum_celsius: f64,
+    pub maximum_celsius: f64,
+    pub average_celsius: f64,
+    pub sample_count: usize,
+    pub first_clock: u32,
+    pub last_clock: u32,
+}
+
+/// Bounded moving window for a temperature sensor.
+///
+/// Clock values are retained as opaque MCU ticks. This intentionally permits
+/// the firmware's u32 clock wraparound; time conversion belongs to the MCU
+/// clock calibration layer. Invalid converted samples never enter the window.
+#[derive(Debug, Clone)]
+pub struct TemperatureSampler {
+    capacity: usize,
+    samples: VecDeque<TemperatureSample>,
+}
+
+impl TemperatureSampler {
+    pub fn new(capacity: usize) -> Result<Self, TemperatureError> {
+        if capacity == 0 {
+            return Err(TemperatureError::InvalidSampleWindow);
+        }
+        Ok(Self {
+            capacity,
+            samples: VecDeque::with_capacity(capacity),
+        })
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.samples.clear();
+    }
+
+    pub fn push(
+        &mut self,
+        clock: u32,
+        temperature_celsius: f64,
+    ) -> Result<TemperatureSnapshot, TemperatureError> {
+        if !temperature_celsius.is_finite() {
+            return Err(TemperatureError::InvalidTemperatureSample(temperature_celsius));
+        }
+        if self.samples.len() == self.capacity {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(TemperatureSample {
+            clock,
+            temperature_celsius,
+        });
+        Ok(self.snapshot().expect("a sample was just inserted"))
+    }
+
+    pub fn snapshot(&self) -> Option<TemperatureSnapshot> {
+        let latest = *self.samples.back()?;
+        let first_clock = self.samples.front()?.clock;
+        let mut minimum_celsius = f64::INFINITY;
+        let mut maximum_celsius = f64::NEG_INFINITY;
+        let mut sum = 0.0;
+        for sample in &self.samples {
+            minimum_celsius = minimum_celsius.min(sample.temperature_celsius);
+            maximum_celsius = maximum_celsius.max(sample.temperature_celsius);
+            sum += sample.temperature_celsius;
+        }
+        Some(TemperatureSnapshot {
+            latest,
+            minimum_celsius,
+            maximum_celsius,
+            average_celsius: sum / self.samples.len() as f64,
+            sample_count: self.samples.len(),
+            first_clock,
+            last_clock: latest.clock,
+        })
+    }
+}
+
 fn validate_adc_fraction(adc_fraction: f64) -> Result<(), TemperatureError> {
     if !adc_fraction.is_finite() || adc_fraction <= 0.0 || adc_fraction >= 1.0 {
         return Err(TemperatureError::InvalidAdcFraction(adc_fraction));
@@ -181,6 +284,57 @@ mod tests {
         let ptc = TemperatureTable::new([(0.1, -20.0), (0.5, 30.0), (0.9, 80.0)]).unwrap();
         assert!((ptc.temperature_celsius(0.7).unwrap() - 55.0).abs() < 1e-10);
         assert_eq!(ptc.temperature_celsius(0.5).unwrap(), 30.0);
+    }
+
+    #[test]
+    fn temperature_sampler_tracks_bounded_rolling_statistics() {
+        let mut sampler = TemperatureSampler::new(3).unwrap();
+        assert!(sampler.snapshot().is_none());
+        let first = sampler.push(10, 20.0).unwrap();
+        assert_eq!(first.sample_count, 1);
+        assert_eq!(first.average_celsius, 20.0);
+        sampler.push(20, 30.0).unwrap();
+        let full = sampler.push(30, 40.0).unwrap();
+        assert_eq!(full.sample_count, 3);
+        assert_eq!(full.minimum_celsius, 20.0);
+        assert_eq!(full.maximum_celsius, 40.0);
+        assert!((full.average_celsius - 30.0).abs() < 1e-12);
+        let rolled = sampler.push(40, 50.0).unwrap();
+        assert_eq!(rolled.sample_count, 3);
+        assert_eq!(rolled.first_clock, 20);
+        assert_eq!(rolled.last_clock, 40);
+        assert_eq!(rolled.minimum_celsius, 30.0);
+        assert_eq!(rolled.maximum_celsius, 50.0);
+        assert!((rolled.average_celsius - 40.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn temperature_sampler_rejects_non_finite_samples_without_mutating_window() {
+        let mut sampler = TemperatureSampler::new(2).unwrap();
+        sampler.push(u32::MAX, 25.0).unwrap();
+        assert!(matches!(
+            sampler.push(0, f64::NAN),
+            Err(TemperatureError::InvalidTemperatureSample(_))
+        ));
+        let snapshot = sampler.snapshot().unwrap();
+        assert_eq!(snapshot.sample_count, 1);
+        assert_eq!(snapshot.latest.clock, u32::MAX);
+        // MCU clock wraparound is valid and does not invalidate sample order.
+        sampler.push(0, 26.0).unwrap();
+        assert_eq!(sampler.snapshot().unwrap().last_clock, 0);
+    }
+
+    #[test]
+    fn temperature_sampler_requires_nonzero_capacity_and_can_be_cleared() {
+        assert_eq!(
+            TemperatureSampler::new(0).err(),
+            Some(TemperatureError::InvalidSampleWindow)
+        );
+        let mut sampler = TemperatureSampler::new(4).unwrap();
+        sampler.push(1, 21.0).unwrap();
+        sampler.clear();
+        assert!(sampler.is_empty());
+        assert!(sampler.snapshot().is_none());
     }
 
     #[test]
