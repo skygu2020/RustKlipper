@@ -236,6 +236,41 @@ impl PinResolver {
         }
     }
 
+    /// Remove declarations introduced between two serialized builder snapshots.
+    /// Existing declarations that predate the contribution are left untouched.
+    pub fn remove_declarations_between(&mut self, baseline: &Self, after: &Self) {
+        let added_aliases: Vec<String> = after.aliases.keys()
+            .filter(|name| !baseline.aliases.contains_key(*name))
+            .cloned()
+            .collect();
+        for alias in added_aliases {
+            self.aliases.remove(&alias);
+        }
+
+        let added_reservations: Vec<String> = after.reserved.keys()
+            .filter(|pin| !baseline.reserved.contains_key(*pin))
+            .cloned()
+            .collect();
+        for pin in added_reservations {
+            self.reserved.remove(&pin);
+        }
+
+        // If this contribution introduced an alias that moved an existing
+        // reservation from its symbolic key to a physical key, move it back.
+        for (pin, owner) in &baseline.reserved {
+            if !self.reserved.contains_key(pin) {
+                if let Some((moved_pin, _)) = after.reserved.iter().find(|(candidate, value)| {
+                    !baseline.reserved.contains_key(*candidate)
+                        && *value == owner
+                        && self.reserved.get(*candidate) == Some(*value)
+                }) {
+                    self.reserved.remove(moved_pin);
+                    self.reserved.insert(pin.clone(), owner.clone());
+                }
+            }
+        }
+    }
+
     pub fn aliases(&self) -> &BTreeMap<String, String> { &self.aliases }
     pub fn reserved(&self) -> &BTreeMap<String, String> { &self.reserved }
 }
