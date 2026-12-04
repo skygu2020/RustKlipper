@@ -256,8 +256,10 @@ impl KlippyApiDispatcher {
     }
 
     fn detach_remote_connection(&self, connection_id: u64) {
-        self.remote_clients.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&connection_id);
+        // Keep the same lock order as call_remote_method (methods, then clients)
+        // to avoid a disconnect racing a notification and deadlocking.
         let mut methods = self.remote_methods.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.remote_clients.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&connection_id);
         methods.retain(|_, clients| {
             clients.remove(&connection_id);
             !clients.is_empty()
@@ -1593,7 +1595,7 @@ mod tests {
             response,
             json!({
                 "id":5,
-                "result":{"endpoints":["gcode/script","gcode/subscribe_output","info","list_endpoints"]}
+                "result":{"endpoints":["gcode/script","gcode/subscribe_output","info","list_endpoints","register_remote_method"]}
             })
         );
     }
