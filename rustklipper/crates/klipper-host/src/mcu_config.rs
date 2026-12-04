@@ -242,12 +242,7 @@ impl HostMcuConfigBuilder {
         if max_duration_ticks != 0 && start_value != shutdown_value {
             return Err(McuObjectConfigError::UnsafeDigitalOutDuration);
         }
-        let name = name.into();
-        let oid = self.allocate_oid(name.clone()).map_err(McuObjectConfigError::Oid)?;
-        self.pwm_outputs.insert(name, McuPwmOutConfig {
-            oid,
-            kind: McuPwmOutKind::Software { cycle_ticks },
-        });
+        let oid = self.allocate_oid(name).map_err(McuObjectConfigError::Oid)?;
         let pin = pin.into();
         self.add_config_command(format!(
             "config_digital_out oid={oid} pin={pin} value={} default_value={} max_duration={max_duration_ticks}",
@@ -326,7 +321,12 @@ impl HostMcuConfigBuilder {
         if max_duration_ticks != 0 && start_value != shutdown_value {
             return Err(McuObjectConfigError::UnsafeDigitalOutDuration);
         }
-        let oid = self.allocate_oid(name).map_err(McuObjectConfigError::Oid)?;
+        let name = name.into();
+        let oid = self.allocate_oid(name.clone()).map_err(McuObjectConfigError::Oid)?;
+        self.pwm_outputs.insert(name, McuPwmOutConfig {
+            oid,
+            kind: McuPwmOutKind::Software { cycle_ticks },
+        });
         let pin = pin.into();
         self.add_config_command(format!(
             "config_digital_out oid={oid} pin={pin} value={} default_value={} max_duration={max_duration_ticks}",
