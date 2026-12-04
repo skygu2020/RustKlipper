@@ -28,7 +28,6 @@ type Handler = Arc<dyn Fn(&GCodeCommand) -> Result<Vec<DispatchEvent>, GCodeErro
 #[derive(Clone)]
 struct Registration {
     handler: Handler,
-    help: Option<String>,
 }
 
 #[derive(Clone)]
@@ -57,6 +56,9 @@ pub struct GCodeDispatcher {
     ready_handlers: HashMap<String, Registration>,
     base_handlers: HashMap<String, Registration>,
     mux_commands: HashMap<String, MuxRegistration>,
+    /// Help descriptions persist independently of handler registration, as in
+    /// Klipper's gcode_help registry.
+    gcode_help: HashMap<String, String>,
     ready: bool,
     state_message: String,
     /// Whether commands are being consumed from Klipper's debuginput mode.
@@ -152,8 +154,10 @@ impl GCodeDispatcher {
 
         let registration = Registration {
             handler: Arc::new(handler),
-            help: help.map(str::to_owned),
         };
+        if let Some(description) = help {
+            self.gcode_help.insert(name.to_owned(), description.to_owned());
+        }
         self.ready_handlers.insert(name.to_owned(), registration.clone());
         if available_before_ready {
             self.base_handlers.insert(name.to_owned(), registration);
@@ -218,7 +222,9 @@ impl GCodeDispatcher {
         let name = command.trim();
         let removed = self.ready_handlers.remove(name).is_some();
         self.base_handlers.remove(name);
-        self.mux_commands.remove(name);
+        // Klipper leaves gcode_help and mux_commands intact when a handler is
+        // unregistered. A later registration can reuse those descriptions and
+        // mux value registrations.
         removed
     }
 
@@ -227,12 +233,7 @@ impl GCodeDispatcher {
     /// This mirrors Klipper's get_command_help(), which exposes the persistent
     /// gcode_help registry rather than the currently active handler table.
     pub fn command_help(&self) -> HashMap<String, String> {
-        let mut help: HashMap<String, String> = self.ready_handlers
-            .iter()
-            .filter_map(|(name, registration)| {
-                registration.help.as_ref().map(|help| (name.clone(), help.clone()))
-            })
-            .collect();
+        let mut help = self.gcode_help.clone();
         help.extend(builtin_command_help().into_iter().map(|(name, description)| {
             (name.to_owned(), description.to_owned())
         }));
@@ -1221,13 +1222,48 @@ mod tests {
     }
 
     #[test]
-    fn unregister_removes_command_from_both_tables() {
+    fn unregister_removes_handlers_but_preserves_registered_help() {
         let mut dispatcher = GCodeDispatcher::new();
+        dispatcher
+            .register_command("TEST_REMOVE", true, Some("Persistent help"), |_| Ok(Vec::new()))
+            .unwrap();
+
+        assert!(dispatcher.unregister_command("TEST_REMOVE"));
+        assert!(!dispatcher.process_line("TEST_REMOVE", true).unwrap().handler_found);
+        assert_eq!(dispatcher.command_help().get("TEST_REMOVE").map(String::as_str), Some("Persistent help"));
+
+        // Klipper keeps the old help when a command is re-registered without
+        // a new description.
         dispatcher
             .register_command("TEST_REMOVE", true, None, |_| Ok(Vec::new()))
             .unwrap();
-        assert!(dispatcher.unregister_command("TEST_REMOVE"));
-        assert!(!dispatcher.process_line("TEST_REMOVE", true).unwrap().handler_found);
+        assert_eq!(dispatcher.command_help().get("TEST_REMOVE").map(String::as_str), Some("Persistent help"));
+    }
+
+    #[test]
+    fn unregister_preserves_mux_values_for_later_registration() {
+        let mut dispatcher = GCodeDispatcher::new();
+        dispatcher
+            .register_mux_command("SET_MODE", "MODE", Some("quiet"), Some("Select mode"), |_| {
+                Ok(vec![DispatchEvent::Info("quiet".to_owned())])
+            })
+            .unwrap();
+
+        assert!(dispatcher.unregister_command("SET_MODE"));
+        assert!(!dispatcher.process_line("SET_MODE MODE=quiet", true).unwrap().handler_found);
+
+        dispatcher
+            .register_mux_command("SET_MODE", "MODE", Some("fast"), None, |_| {
+                Ok(vec![DispatchEvent::Info("fast".to_owned())])
+            })
+            .unwrap();
+        dispatcher.set_ready();
+
+        let quiet = dispatcher.process_line("SET_MODE MODE=quiet", true).unwrap();
+        let fast = dispatcher.process_line("SET_MODE MODE=fast", true).unwrap();
+        assert_eq!(quiet.events[0], DispatchEvent::Info("quiet".to_owned()));
+        assert_eq!(fast.events[0], DispatchEvent::Info("fast".to_owned()));
+        assert_eq!(dispatcher.command_help().get("SET_MODE").map(String::as_str), Some("Select mode"));
     }
 
     #[test]
