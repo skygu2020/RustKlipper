@@ -354,7 +354,7 @@ impl GCodeDispatcher {
                         events.push(DispatchEvent::Info("Klipper state: Ready".to_owned()));
                     } else {
                         events.push(DispatchEvent::Error(format!(
-                            "{}\\nKlipper state: Not ready", self.state_message
+                            "{}\nKlipper state: Not ready", self.state_message
                         )));
                     }
                     handler_found = true;
@@ -370,7 +370,7 @@ impl GCodeDispatcher {
                     for (name, description) in help {
                         lines.push(format!("{name:<10}: {description}"));
                     }
-                    events.push(DispatchEvent::Info(lines.join("\\n")));
+                    events.push(DispatchEvent::Info(lines.join("\n")));
                     handler_found = true;
                 }
                 _ if !self.ready => {
@@ -1197,4 +1197,53 @@ mod tests {
         assert!(dispatcher.unregister_command("STATUS"));
         assert!(!dispatcher.process_line("STATUS", true).unwrap().handler_found);
     }
+
+    #[test]
+    fn echo_status_and_help_match_klipper_builtin_commands() {
+        let mut dispatcher = GCodeDispatcher::new();
+        dispatcher.register_command("TEST_STATUS", false, Some("Test status command"), |_| {
+            Ok(Vec::new())
+        }).unwrap();
+
+        let echo = dispatcher.process_line("ECHO hello Klipper", true).unwrap();
+        assert_eq!(echo.events, vec![
+            DispatchEvent::Info("ECHO hello Klipper".to_owned()),
+            DispatchEvent::Ack(None),
+        ]);
+
+        let status = dispatcher.process_line("STATUS", true).unwrap();
+        assert_eq!(status.events, vec![
+            DispatchEvent::Error("Printer is not ready\\nKlipper state: Not ready".to_owned()),
+            DispatchEvent::Ack(None),
+        ]);
+
+        let help = dispatcher.process_line("HELP", true).unwrap();
+        assert_eq!(help.events, vec![
+            DispatchEvent::Info(
+                "Printer is not ready - not all commands available.\\nAvailable extended commands:\\nTEST_STATUS: Test status command".to_owned()
+            ),
+            DispatchEvent::Ack(None),
+        ]);
+
+        dispatcher.set_ready();
+        let ready = dispatcher.process_line("STATUS", true).unwrap();
+        assert_eq!(ready.events, vec![
+            DispatchEvent::Info("Klipper state: Ready".to_owned()),
+            DispatchEvent::Ack(None),
+        ]);
+        let ready_help = dispatcher.process_line("HELP", false).unwrap();
+        assert_eq!(ready_help.events, vec![
+            DispatchEvent::Info("Available extended commands:\\nTEST_STATUS: Test status command".to_owned())
+        ]);
+    }
+
+    #[test]
+    fn echo_status_and_help_are_reserved_builtin_names() {
+        let mut dispatcher = GCodeDispatcher::new();
+        for name in ["ECHO", "STATUS", "HELP"] {
+            assert!(dispatcher.register_command(name, true, None, |_| Ok(Vec::new())).is_err());
+            assert!(dispatcher.registered_commands().contains(&name.to_owned()));
+        }
+    }
+
 }
