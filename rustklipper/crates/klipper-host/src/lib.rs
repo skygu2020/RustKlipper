@@ -2053,6 +2053,57 @@ impl Printer {
         Ok(())
     }
 
+    /// Build and start an MCU config handshake from this MCU's identified dictionary
+    /// and the declarations accumulated by registered Host components.
+    ///
+    /// This is the normal managed path: the caller supplies queue/lifecycle
+    /// policy, while the Host binds the plan to the actual MCU firmware dictionary.
+    /// Call only after identify and clock calibration have completed.
+    pub fn start_managed_mcu_config_from_builder(
+        &self,
+        name: &str,
+        queue_id: u64,
+        reserved_move_slots: u16,
+        firmware_restart: bool,
+    ) -> Result<(), McuRegistryError> {
+        let normalized = name.trim();
+        if normalized.is_empty() {
+            return Err(McuRegistryError::EmptyName);
+        }
+        let builder = self.mcu_config_builder_snapshot(normalized).ok_or_else(|| {
+            McuRegistryError::SessionOperation {
+                name: normalized.to_owned(),
+                message: "no component MCU config builder is registered".to_owned(),
+            }
+        })?;
+        let handshake = self.mcus.with_session(normalized, |session| {
+            let dictionary = session.identify_dictionary().ok_or_else(|| {
+                "MCU identify dictionary is not installed".to_owned()
+            })?;
+            let plan = builder.build(dictionary).map_err(|error| error.to_string())?;
+            Ok::<_, String>(klipper_transport::McuConfigHandshake::new(
+                plan,
+                reserved_move_slots,
+            ))
+        });
+        let handshake = match handshake {
+            Some(Ok(handshake)) => handshake,
+            Some(Err(message)) => return Err(McuRegistryError::SessionOperation {
+                name: normalized.to_owned(),
+                message,
+            }),
+            None => return Err(McuRegistryError::SessionNotFound {
+                name: normalized.to_owned(),
+            }),
+        };
+        self.start_managed_mcu_config_handshake(
+            normalized,
+            queue_id,
+            handshake,
+            firmware_restart,
+        )
+    }
+
     /// Start the two-query MCU config handshake using a plan built by the
     /// Host's configuration/component graph. This API deliberately accepts
     /// the completed handshake plan instead of inventing firmware commands.
@@ -2579,6 +2630,28 @@ mod tests {
             Err(McuRegistryError::SessionNotFound { name }) if name == "mcu"
         ));
         assert!(printer.mcu_clock_startups.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn managed_config_from_builder_requires_component_declarations() {
+        let printer = Printer::new();
+        assert!(matches!(
+            printer.start_managed_mcu_config_from_builder(" mcu ", 7, 0, false),
+            Err(McuRegistryError::SessionOperation { name, message })
+                if name == "mcu" && message == "no component MCU config builder is registered"
+        ));
+    }
+
+    #[test]
+    fn managed_config_from_builder_reports_missing_session_after_snapshot() {
+        let printer = Printer::new();
+        printer.with_mcu_config_builder("mcu", |builder| {
+            builder.allocate_oid("heater").unwrap();
+        });
+        assert!(matches!(
+            printer.start_managed_mcu_config_from_builder("mcu", 7, 0, false),
+            Err(McuRegistryError::SessionNotFound { name }) if name == "mcu"
+        ));
     }
 
     #[test]
