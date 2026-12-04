@@ -534,6 +534,38 @@ mod tests {
     }
 
     #[test]
+    fn heater_output_pin_uses_retained_hardware_and_software_pwm_metadata() {
+        let mut builder = HostMcuConfigBuilder::default();
+        let hardware_oid = builder.add_hardware_pwm_out(
+            "hotend_pwm", "PA0", 400, 0, 0, 0, 0,
+        ).unwrap();
+        let software_oid = builder.add_software_pwm_out(
+            "bed_pwm", "PA1", 800, 0, false, 0, 0,
+        ).unwrap();
+
+        let hardware = HeaterOutputPin::from_builder(
+            "mcu", 17, &builder, "hotend_pwm",
+        ).unwrap();
+        assert_eq!(hardware, HeaterOutputPin {
+            mcu: "mcu".to_owned(),
+            queue_id: 17,
+            oid: hardware_oid,
+            pwm: HeaterPwmKind::Hardware,
+        });
+
+        let software = HeaterOutputPin::from_builder(
+            "mcu", 18, &builder, "bed_pwm",
+        ).unwrap();
+        assert_eq!(software, HeaterOutputPin {
+            mcu: "mcu".to_owned(),
+            queue_id: 18,
+            oid: software_oid,
+            pwm: HeaterPwmKind::Software { cycle_ticks: 800 },
+        });
+        assert!(HeaterOutputPin::from_builder("mcu", 17, &builder, "missing").is_none());
+    }
+
+    #[test]
     fn pid_controller_scales_gains_limits_power_and_turns_off() {
         let mut heater = HeaterController::new(
             config(),
