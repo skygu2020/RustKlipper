@@ -86,6 +86,45 @@ impl HostMcuConfigBuilder {
         remove_added(&mut self.init_lines, &baseline.init_lines);
     }
 
+    /// Remove only the declarations added between `baseline` and `after`.
+    /// This differs from rollback: later components may have contributed to
+    /// the same shared builder after this component was loaded.
+    pub fn remove_contributions_between(
+        &mut self,
+        baseline: &Self,
+        after: &Self,
+    ) {
+        for name in after.oids.names().keys() {
+            if !baseline.oids.names().contains_key(name) {
+                self.oids.release_named(name);
+            }
+        }
+        self.pins.remove_declarations_between(&baseline.pins, &after.pins);
+
+        fn remove_delta(current: &mut Vec<String>, baseline: &[String], after: &[String]) {
+            let mut baseline_used = vec![false; baseline.len()];
+            let mut delta = Vec::new();
+            for line in after {
+                if let Some(index) = baseline.iter().enumerate().find_map(|(index, original)| {
+                    (!baseline_used[index] && original == line).then_some(index)
+                }) {
+                    baseline_used[index] = true;
+                } else {
+                    delta.push(line.clone());
+                }
+            }
+            for line in delta {
+                if let Some(index) = current.iter().position(|candidate| candidate == &line) {
+                    current.remove(index);
+                }
+            }
+        }
+
+        remove_delta(&mut self.config_lines, &baseline.config_lines, &after.config_lines);
+        remove_delta(&mut self.restart_lines, &baseline.restart_lines, &after.restart_lines);
+        remove_delta(&mut self.init_lines, &baseline.init_lines, &after.init_lines);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.oids.count() == 0
             && self.pins.aliases().is_empty()
