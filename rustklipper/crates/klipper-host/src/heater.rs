@@ -968,7 +968,18 @@ impl HeaterRuntime {
         let timestamp = match mcus.clock32_to_print_time(&self.output.mcu, sample_clock) {
             Ok(timestamp) => timestamp,
             Err(error) => {
-                printer.invoke_shutdown(format!("Heater sensor clock conversion failed: {error}"));
+                let safe_off = match mcus.print_time_to_clock32(&self.output.mcu, schedule_print_time) {
+                    Ok(clock) => queue_heater_power(mcus, &self.output, clock, 0.0)
+                        .map_err(|output_error| output_error.to_string()),
+                    Err(output_error) => Err(output_error.to_string()),
+                };
+                let reason = match safe_off {
+                    Ok(()) => format!("Heater sensor clock conversion failed: {error}"),
+                    Err(output_error) => format!(
+                        "Heater sensor clock conversion failed: {error}; safe-off scheduling failed: {output_error}"
+                    ),
+                };
+                printer.invoke_shutdown(reason);
                 return Err(HeaterRuntimeError::Mcu(error));
             }
         };
@@ -1056,6 +1067,36 @@ mod tests {
             pwm: HeaterPwmKind::Software { cycle_ticks: 800 },
         });
         assert!(HeaterOutputPin::from_builder("mcu", 17, &builder, "missing").is_none());
+    }
+
+    #[test]
+    fn heater_runtime_registers_initial_status_and_exposes_sensor_history() {
+        let printer = crate::Printer::new();
+        let controller = HeaterController::new(
+            config(),
+            HeaterControlConfig::Watermark { max_delta: 2.0 },
+        ).unwrap();
+        let sensor = std::sync::Arc::new(
+            crate::temperature::TemperatureSensorRuntime::new(4).unwrap(),
+        );
+        let runtime = HeaterRuntime::new(
+            controller,
+            VerifyHeater::new(VerifyHeaterConfig::default()).unwrap(),
+            sensor.clone(),
+            HeaterOutputPin {
+                mcu: "mcu".to_owned(),
+                queue_id: 1,
+                oid: 2,
+                pwm: HeaterPwmKind::Hardware,
+            },
+        );
+
+        runtime.register_status(&printer, "heater_bed").unwrap();
+        sensor.record(10, Ok(42.0)).unwrap();
+        assert_eq!(runtime.sensor().snapshot().unwrap().latest.temperature_celsius, 42.0);
+        let status = printer.lookup_object::<serde_json::Value>("heater_bed").unwrap();
+        assert_eq!(status["temperature"], serde_json::Value::Null);
+        assert_eq!(runtime.status().target, 0.0);
     }
 
     #[test]
