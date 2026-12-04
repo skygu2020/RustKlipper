@@ -418,7 +418,20 @@ impl HeaterController {
             mcus, output, timestamp, temperature, clock,
         );
         if let Err(error) = &result {
-            printer.invoke_shutdown(format!("Heater control failure: {error}"));
+            // update_and_queue already attempts safe-off for invalid feedback.
+            // A normal-power scheduling failure has not done so, and a prior
+            // safe-off failure is worth retrying before the shutdown transition.
+            let safe_off_error = match error {
+                HeaterRuntimeError::Control(_) => None,
+                _ => queue_heater_power(mcus, output, clock, 0.0).err(),
+            };
+            let reason = match safe_off_error {
+                Some(safe_off_error) => format!(
+                    "Heater control failure: {error}; safe-off retry failed: {safe_off_error}"
+                ),
+                None => format!("Heater control failure: {error}"),
+            };
+            printer.invoke_shutdown(reason);
         }
         result
     }
