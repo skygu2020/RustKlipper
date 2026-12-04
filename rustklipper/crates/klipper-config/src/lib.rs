@@ -1386,6 +1386,45 @@ impl<'a> TrackedConfigSection<'a> {
         Ok(value)
     }
 
+    /// Read an integer with inclusive bounds and tracked default handling.
+    pub fn get_i64_bounded(
+        &self, option: &str, default: Option<i64>, min: Option<i64>, max: Option<i64>,
+    ) -> Result<i64, ConfigValueError> {
+        self.get_i64_with_default(option, default, min, max)
+    }
+
+    /// Read a finite float with inclusive bounds and tracked default handling.
+    pub fn get_f64_bounded(
+        &self, option: &str, default: Option<f64>, min: Option<f64>, max: Option<f64>,
+    ) -> Result<f64, ConfigValueError> {
+        self.get_f64_with_default(option, default, min, max, None, None)
+    }
+
+    /// Read a finite float with inclusive/exclusive bounds and tracked defaults.
+    /// As in Klipper's wrapper, a supplied default bypasses parsing and bounds checks.
+    pub fn get_f64_constrained(
+        &self, option: &str, default: Option<f64>, min: Option<f64>, max: Option<f64>,
+        above: Option<f64>, below: Option<f64>,
+    ) -> Result<f64, ConfigValueError> {
+        self.get_f64_with_default(option, default, min, max, above, below)
+    }
+
+    /// Resolve a tracked string option through a borrowed choice table.
+    pub fn get_choice_from<T: Clone>(
+        &self, option: &str, choices: &[(&str, T)], default: Option<&'a str>,
+    ) -> Result<T, ConfigValueError> {
+        let value = self.get_with_default(option, default, true)
+            .ok_or_else(|| ConfigValueError::Missing {
+                section: self.section.name.clone(), option: option.to_owned(),
+            })?;
+        choices.iter().find(|(choice, _)| *choice == value)
+            .map(|(_, result)| result.clone())
+            .ok_or_else(|| ConfigValueError::Invalid {
+                section: self.section.name.clone(), option: option.to_owned(),
+                value: value.to_owned(), expected: "one of the configured choices",
+            })
+    }
+
     /// Parse a boolean option with an optional tracked default.
     pub fn get_bool_with_default(
         &self, option: &str, default: Option<bool>,
@@ -2957,6 +2996,40 @@ mod tests {
             ConfigList::Values(vec![f64::INFINITY])
         );
         assert!(tracker.unused_options(&config).is_empty());
+    }
+
+    #[test]
+    fn tracked_bounded_and_choice_getters_cover_defaults_validation_and_usage() {
+        let config = ConfigDocument::parse(
+            "[probe]\\ncount = 4\\nratio = 1.5\\nedge = 2.0\\nmode = fast\\ninvalid = unknown\\n",
+        ).unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let section = tracker.track_section(config.section("probe").unwrap());
+
+        assert_eq!(section.get_i64_bounded("count", Some(1), Some(1), Some(4)).unwrap(), 4);
+        assert_eq!(section.get_i64_bounded("missing_count", Some(9), Some(100), Some(200)).unwrap(), 9);
+        assert!(matches!(section.get_i64_bounded("count", None, Some(5), None), Err(ConfigValueError::Invalid { .. })));
+        assert_eq!(section.get_f64_bounded("ratio", None, Some(1.0), Some(2.0)).unwrap(), 1.5);
+        assert_eq!(section.get_f64_bounded("missing_ratio", Some(8.0), Some(9.0), None).unwrap(), 8.0);
+        assert!(matches!(section.get_f64_bounded("ratio", None, Some(1.6), None), Err(ConfigValueError::Invalid { .. })));
+        assert_eq!(section.get_f64_constrained("ratio", None, Some(1.0), Some(2.0), Some(1.2), Some(1.8)).unwrap(), 1.5);
+        assert_eq!(section.get_f64_constrained("missing_edge", Some(2.0), None, None, Some(3.0), None).unwrap(), 2.0);
+        assert!(matches!(section.get_f64_constrained("edge", None, None, None, None, Some(2.0)), Err(ConfigValueError::Invalid { .. })));
+        assert_eq!(section.get_choice_from("mode", &[("slow", 1), ("fast", 2)], None).unwrap(), 2);
+        assert_eq!(section.get_choice_from("missing_mode", &[("slow", 1), ("fast", 2)], Some("slow")).unwrap(), 1);
+        assert!(matches!(section.get_choice_from("invalid", &[("slow", 1), ("fast", 2)], None), Err(ConfigValueError::Invalid { .. })));
+        assert!(tracker.unused_options(&config).is_empty());
+    }
+
+    #[test]
+    fn tracked_bounded_getters_do_not_mark_missing_options_without_defaults() {
+        let config = ConfigDocument::parse("[probe]\\nknown = 1\\n").unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let section = tracker.track_section(config.section("probe").unwrap());
+        assert!(matches!(section.get_i64_bounded("missing_int", None, None, None), Err(ConfigValueError::Missing { .. })));
+        assert!(matches!(section.get_f64_bounded("missing_float", None, None, None), Err(ConfigValueError::Missing { .. })));
+        assert!(matches!(section.get_choice_from("missing_choice", &[("yes", true)], None), Err(ConfigValueError::Missing { .. })));
+        assert_eq!(tracker.unused_options(&config).len(), 1);
     }
 
     #[test]
