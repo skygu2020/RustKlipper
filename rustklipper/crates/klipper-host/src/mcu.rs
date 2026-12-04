@@ -161,6 +161,7 @@ impl McuRegistry {
         &self,
         name: &str,
     ) -> Option<Arc<Mutex<ReliableSerialSession>>> {
+        let name = lookup_mcu_name(name)?;
         self.lock_state()
             .sessions
             .get(name)
@@ -172,6 +173,7 @@ impl McuRegistry {
         name: &str,
         callback: impl FnOnce(&mut ReliableSerialSession) -> R,
     ) -> Option<R> {
+        let name = lookup_mcu_name(name)?;
         let session = self.session_handle(name)?;
         match session.lock() {
             Ok(mut guard) => {
@@ -209,6 +211,7 @@ impl McuRegistry {
         &self,
         name: &str,
     ) -> Option<Arc<Mutex<ReliableSerialSession>>> {
+        let name = lookup_mcu_name(name)?;
         // Detach under the registry lock, then invalidate outside it. This
         // lock order avoids deadlocking against a poll that owns a session
         // lock and needs the registry lock for panic cleanup.
@@ -493,6 +496,11 @@ impl McuRegistry {
 
 }
 
+fn lookup_mcu_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty()).then_some(name)
+}
+
 fn normalize_mcu_name(name: String) -> Result<String, McuRegistryError> {
     let name = name.trim();
     if name.is_empty() {
@@ -650,6 +658,20 @@ mod tests {
     fn mcu_names_are_trimmed_before_registry_lookup_and_storage() {
         assert_eq!(normalize_mcu_name("  mcu  ".to_owned()).unwrap(), "mcu");
         assert_eq!(normalize_mcu_name(" \t ".to_owned()), Err(McuRegistryError::EmptyName));
+    }
+
+    #[test]
+    fn registry_lookup_names_use_the_same_normalization_as_registration() {
+        assert_eq!(lookup_mcu_name("  mcu  "), Some("mcu"));
+        assert_eq!(lookup_mcu_name("mcu"), Some("mcu"));
+        assert_eq!(lookup_mcu_name(" \t "), None);
+
+        let registry = McuRegistry::new();
+        assert!(registry.session_handle("  mcu  ").is_none());
+        assert!(registry.with_session("  mcu  ", |_| ()).is_none());
+        assert!(registry.remove_session("  mcu  ").is_none());
+        assert!(registry.session_handle(" \t ").is_none());
+        assert!(registry.remove_session(" \t ").is_none());
     }
 
     #[test]
