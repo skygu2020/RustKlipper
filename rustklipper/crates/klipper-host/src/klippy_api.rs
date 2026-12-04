@@ -1062,7 +1062,7 @@ mod tests {
             "method": ""
         })).unwrap();
         assert_eq!(response["error"]["error"], "WebRequestError");
-        assert_eq!(response["error"]["message"], "Method not found: ");
+        assert_eq!(response["error"]["message"], "webhooks: No registered callback for path ''");
     }
 
     #[test]
