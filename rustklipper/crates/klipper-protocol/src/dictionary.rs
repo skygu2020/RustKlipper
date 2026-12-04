@@ -8,6 +8,8 @@ use crate::{decode_i32, decode_u32, encode_i32, encode_u32, ProtocolError};
 
 #[derive(Debug, Error)]
 pub enum DictionaryError {
+    #[error("{kind} identify data exceeds the {limit}-byte limit")]
+    SizeLimit { kind: &'static str, limit: usize },
     #[error("invalid identify JSON: {0}")] Json(#[from] serde_json::Error),
     #[error("invalid compressed identify data: {0}")] Compression(#[from] std::io::Error),
     #[error("missing identify field: {0}")] MissingField(&'static str),
@@ -27,6 +29,10 @@ pub struct IdentifyChunk {
 
 /// Default bootstrap identify response chunk size used by Klipper hosts.
 pub const IDENTIFY_CHUNK_SIZE: u8 = 40;
+/// Maximum compressed MCU identify payload accepted from one firmware.
+pub const MAX_IDENTIFY_COMPRESSED_BYTES: usize = 1024 * 1024;
+/// Maximum decompressed JSON dictionary size accepted from one firmware.
+pub const MAX_IDENTIFY_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// Encode the built-in Klipper `identify offset=%u count=%c` request (message id 1).
 pub fn encode_identify_request(offset: u32, count: u8) -> Vec<u8> {
@@ -80,6 +86,13 @@ impl IdentifyAssembler {
         if chunk.data.is_empty() {
             self.complete = true;
             return Ok(true);
+        }
+        let new_len = self.compressed.len().saturating_add(chunk.data.len());
+        if new_len > MAX_IDENTIFY_COMPRESSED_BYTES {
+            return Err(DictionaryError::SizeLimit {
+                kind: "compressed",
+                limit: MAX_IDENTIFY_COMPRESSED_BYTES,
+            });
         }
         self.compressed.extend_from_slice(&chunk.data);
         Ok(false)
@@ -190,9 +203,30 @@ pub struct IdentifyDictionary {
 }
 impl IdentifyDictionary {
     pub fn from_compressed(data:&[u8])->Result<Self,DictionaryError>{
-        let mut decoder=ZlibDecoder::new(data);let mut json=Vec::new();decoder.read_to_end(&mut json)?;Self::from_json(&json)
+        if data.len() > MAX_IDENTIFY_COMPRESSED_BYTES {
+            return Err(DictionaryError::SizeLimit {
+                kind: "compressed",
+                limit: MAX_IDENTIFY_COMPRESSED_BYTES,
+            });
+        }
+        let mut decoder=ZlibDecoder::new(data).take((MAX_IDENTIFY_JSON_BYTES as u64) + 1);
+        let mut json=Vec::new();
+        decoder.read_to_end(&mut json)?;
+        if json.len() > MAX_IDENTIFY_JSON_BYTES {
+            return Err(DictionaryError::SizeLimit {
+                kind: "decompressed JSON",
+                limit: MAX_IDENTIFY_JSON_BYTES,
+            });
+        }
+        Self::from_json(&json)
     }
     pub fn from_json(data:&[u8])->Result<Self,DictionaryError>{
+        if data.len() > MAX_IDENTIFY_JSON_BYTES {
+            return Err(DictionaryError::SizeLimit {
+                kind: "JSON",
+                limit: MAX_IDENTIFY_JSON_BYTES,
+            });
+        }
         let root:Value=serde_json::from_slice(data)?;
         let obj=root.as_object().ok_or_else(||invalid_field("root","expected object"))?;
         let mut d=Self{raw_json:data.to_vec(),version:obj.get("version").and_then(Value::as_str).unwrap_or("").into(),
@@ -219,6 +253,12 @@ impl IdentifyDictionary {
         let id=i32::try_from(id.as_i64().ok_or_else(||invalid_field(fmt,"message id must be integer"))?).map_err(|_|invalid_field(fmt,"message id outside i32"))?;
         let mut words=fmt.split_whitespace();
         let name=words.next().ok_or_else(||invalid_field("message format","empty"))?.to_owned();
+        if self.by_id.contains_key(&id) {
+            return Err(invalid_field(fmt, "duplicate message id"));
+        }
+        if self.by_name.contains_key(&name) {
+            return Err(invalid_field(fmt, "duplicate message name"));
+        }
         let mut params=Vec::new();
         for word in words{
             let (p,f)=word.split_once('=').ok_or_else(||invalid_field(&name,"parameter must be name=format"))?;
@@ -452,6 +492,61 @@ mod tests{
         assert_eq!(text, vec![8, 5, b'h', b'e', b'l', b'l', b'o']);
         assert!(d.encode_command_line("set_pin oid=2 pin=NOPE value=1").is_err());
         assert!(d.encode_command_line("set_pin oid=2 pin=PA0 value=1 extra=2").is_err());
+    }
+
+    #[test]
+    fn identify_assembler_rejects_compressed_payload_over_limit() {
+        let mut assembler = IdentifyAssembler::new();
+        let data = vec![0x5a; MAX_IDENTIFY_COMPRESSED_BYTES];
+        assert!(!assembler.push(IdentifyChunk { offset: 0, data }).unwrap());
+        let error = assembler.push(IdentifyChunk {
+            offset: MAX_IDENTIFY_COMPRESSED_BYTES as u32,
+            data: vec![0x5a],
+        }).unwrap_err();
+        assert!(matches!(
+            error,
+            DictionaryError::SizeLimit {
+                kind: "compressed",
+                limit: MAX_IDENTIFY_COMPRESSED_BYTES,
+            }
+        ));
+        assert_eq!(assembler.next_offset().unwrap(), MAX_IDENTIFY_COMPRESSED_BYTES as u32);
+    }
+
+    #[test]
+    fn compressed_identify_rejects_decompression_bombs() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        let chunk = vec![b' '; 64 * 1024];
+        for _ in 0..(MAX_IDENTIFY_JSON_BYTES / chunk.len() + 1) {
+            encoder.write_all(&chunk).unwrap();
+        }
+        let compressed = encoder.finish().unwrap();
+        assert!(compressed.len() < MAX_IDENTIFY_COMPRESSED_BYTES);
+        assert!(matches!(
+            IdentifyDictionary::from_compressed(&compressed),
+            Err(DictionaryError::SizeLimit {
+                kind: "decompressed JSON",
+                limit: MAX_IDENTIFY_JSON_BYTES,
+            })
+        ));
+    }
+
+    #[test]
+    fn identify_dictionary_rejects_duplicate_message_names_and_ids() {
+        let duplicate_name = br#"{"commands":{"set_pin oid=%c":1},"responses":{"set_pin oid=%c":2}}"#;
+        assert!(matches!(
+            IdentifyDictionary::from_json(duplicate_name),
+            Err(DictionaryError::InvalidField { .. })
+        ));
+
+        let duplicate_id = br#"{"commands":{"set_pin oid=%c":1,"clear_pin oid=%c":1},"responses":{}}"#;
+        assert!(matches!(
+            IdentifyDictionary::from_json(duplicate_id),
+            Err(DictionaryError::InvalidField { .. })
+        ));
     }
 
     #[test]
