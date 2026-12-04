@@ -181,6 +181,26 @@ pub enum HeaterRuntimeError {
     },
 }
 
+/// Klipper-facing status snapshot for one heater.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeaterStatus {
+    pub temperature: Option<f64>,
+    pub target: f64,
+    pub power: f64,
+    pub smoothed_temperature: Option<f64>,
+}
+
+impl HeaterStatus {
+    /// Serialize the fields exposed by Klipper's heater status object.
+    pub fn to_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "temperature": self.temperature,
+            "target": self.target,
+            "power": self.power,
+        })
+    }
+}
+
 /// Stateful heater controller with Klipper-style temperature smoothing.
 #[derive(Debug, Clone)]
 pub struct HeaterController {
@@ -276,6 +296,21 @@ impl HeaterController {
 
     pub fn smoothed_temperature(&self) -> Option<f64> {
         self.smoothed_temp
+    }
+
+    /// Return a consistent snapshot for status publication.
+    pub fn status(&self) -> HeaterStatus {
+        HeaterStatus {
+            temperature: self.last_temp,
+            target: self.target_temp,
+            power: self.last_power,
+            smoothed_temperature: self.smoothed_temp,
+        }
+    }
+
+    /// Return the Klipper-compatible public status fields.
+    pub fn status_fields(&self) -> serde_json::Value {
+        self.status().to_json()
     }
 
     /// Set a target in the configured safety range. Zero is the off command
@@ -431,6 +466,44 @@ impl HeaterController {
                         output_error: output_error.to_string(),
                     }),
                 }
+            }
+        }
+    }
+
+    /// Apply a target at a calibrated print time. Turning a heater off
+    /// queues zero PWM immediately instead of waiting for another ADC sample.
+    /// Any clock or MCU scheduling failure requests printer shutdown.
+    pub fn set_target_at_print_time_with_shutdown(
+        &mut self,
+        printer: &crate::Printer,
+        mcus: &McuRegistry,
+        output: &HeaterOutputPin,
+        target: f64,
+        schedule_print_time: f64,
+    ) -> Result<f64, HeaterRuntimeError> {
+        let target = match self.config.validate_target(target).or_else(|error| {
+            if target == 0.0 { Ok(0.0) } else { Err(error) }
+        }) {
+            Ok(target) => target,
+            Err(error) => return Err(HeaterRuntimeError::Control(error)),
+        };
+        if target != 0.0 {
+            return self.set_target(target).map_err(HeaterRuntimeError::Control);
+        }
+        let clock = match mcus.print_time_to_clock32(&output.mcu, schedule_print_time) {
+            Ok(clock) => clock,
+            Err(error) => {
+                printer.invoke_shutdown(format!(
+                    "Heater safe-off clock conversion failed: {error}"
+                ));
+                return Err(HeaterRuntimeError::Mcu(error));
+            }
+        };
+        match self.set_target_and_queue(0.0, mcus, output, clock) {
+            Ok(target) => Ok(target),
+            Err(error) => {
+                printer.invoke_shutdown(format!("Heater safe-off scheduling failed: {error}"));
+                Err(error)
             }
         }
     }
@@ -608,6 +681,26 @@ mod tests {
             pwm: HeaterPwmKind::Software { cycle_ticks: 800 },
         });
         assert!(HeaterOutputPin::from_builder("mcu", 17, &builder, "missing").is_none());
+    }
+
+    #[test]
+    fn heater_status_exposes_klipper_temperature_target_and_power() {
+        let mut heater = HeaterController::new(
+            config(),
+            HeaterControlConfig::Watermark { max_delta: 2.0 },
+        ).unwrap();
+        heater.set_target(100.0).unwrap();
+        let initial = heater.status();
+        assert_eq!(initial.temperature, None);
+        assert_eq!(initial.target, 100.0);
+        assert_eq!(initial.power, 0.0);
+
+        heater.update(1.0, 90.0).unwrap();
+        let status = heater.status_fields();
+        assert_eq!(status["temperature"], 90.0);
+        assert_eq!(status["target"], 100.0);
+        assert_eq!(status["power"], 0.8);
+        assert_eq!(heater.status().smoothed_temperature, Some(90.0));
     }
 
     #[test]
