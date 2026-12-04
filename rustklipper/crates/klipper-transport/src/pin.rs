@@ -201,13 +201,38 @@ impl PinResolver {
     /// added or changed since it. This is used to roll back one serialized
     /// component-registration transaction without replacing the whole resolver.
     pub fn rollback_declarations_since(&mut self, baseline: &Self) {
+        // Restore changed baseline aliases only while they still exist.
+        // A missing baseline entry may have been deliberately removed by the
+        // component that originally declared it; do not resurrect it.
         self.aliases.retain(|name, _| baseline.aliases.contains_key(name));
         for (name, target) in &baseline.aliases {
-            self.aliases.insert(name.clone(), target.clone());
+            if let Some(current) = self.aliases.get_mut(name) {
+                *current = target.clone();
+            }
         }
+
+        // Alias registration can move a pre-existing reservation from its
+        // symbolic name to a physical target. Restore that move only when the
+        // reservation is still present under a newly introduced key; if it
+        // has already been removed, preserve that removal.
+        let moved_reservations: Vec<(String, String)> = baseline.reserved
+            .iter()
+            .filter_map(|(pin, owner)| {
+                (!self.reserved.contains_key(pin)
+                    && self.reserved.iter().any(|(current_pin, current_owner)| {
+                        !baseline.reserved.contains_key(current_pin) && current_owner == owner
+                    }))
+                    .then(|| (pin.clone(), owner.clone()))
+            })
+            .collect();
         self.reserved.retain(|pin, _| baseline.reserved.contains_key(pin));
+        for (pin, owner) in moved_reservations {
+            self.reserved.insert(pin, owner);
+        }
         for (pin, owner) in &baseline.reserved {
-            self.reserved.insert(pin.clone(), owner.clone());
+            if let Some(current) = self.reserved.get_mut(pin) {
+                *current = owner.clone();
+            }
         }
     }
 
