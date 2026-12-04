@@ -1092,13 +1092,14 @@ impl<'a> TrackedConfigSection<'a> {
     pub fn get_bool_with_default(
         &self, option: &str, default: Option<bool>,
     ) -> Result<bool, ConfigValueError> {
-        let Some(value) = self.get_with_default(option, None, false) else {
+        let Some(value) = self.section.get(option) else {
             if let Some(value) = default {
                 self.tracker.mark_used(&self.section.name, option);
                 return Ok(value);
             }
             return Err(ConfigValueError::Missing { section: self.section.name.clone(), option: option.to_owned() });
         };
+        self.tracker.mark_used(&self.section.name, option);
         match value.to_ascii_lowercase().as_str() {
             "1" | "yes" | "true" | "on" => Ok(true),
             "0" | "no" | "false" | "off" => Ok(false),
