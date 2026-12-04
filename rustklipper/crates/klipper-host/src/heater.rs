@@ -251,12 +251,8 @@ impl HeaterController {
             return Ok(0.0);
         }
         self.target_temp = self.config.validate_target(target)?;
-        if let ControlState::Pid(pid) = &mut self.control {
-            pid.prev_temp = 25.0;
-            pid.prev_temp_time = 0.0;
-            pid.prev_temp_deriv = 0.0;
-            pid.prev_temp_integ = 0.0;
-        }
+        // Klipper preserves PID history when the target changes; only an
+        // explicit feedback reset (for example after reconnect) clears it.
         Ok(self.target_temp)
     }
 
@@ -329,9 +325,7 @@ impl HeaterController {
                 if self.target_temp <= 0.0 { 0.0 } else { bounded }
             }
             ControlState::Watermark(watermark) => {
-                if self.target_temp <= 0.0 {
-                    watermark.heating = false;
-                } else if watermark.heating
+                if watermark.heating
                     && temperature >= self.target_temp + watermark.max_delta
                 {
                     watermark.heating = false;
