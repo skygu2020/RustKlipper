@@ -110,6 +110,7 @@ pub struct McuStartupError {
 pub enum McuStartupFailureKind {
     ResponseTimeout,
     ResponseChannelDisconnected,
+    TransportDisconnected,
     SessionUnavailable,
     ProtocolConfiguration,
     Startup,
@@ -2645,7 +2646,15 @@ impl Printer {
             };
         }
         let mcus = self.poll_mcus();
-        let mut mcu_startup_errors = self.start_clock_calibration_for_identified_mcus(&mcus.events);
+        let mut mcu_startup_errors: Vec<McuStartupError> = mcus.errors.iter()
+            .filter(|error| error.disconnected)
+            .map(|error| McuStartupError::new(
+                error.mcu.clone(),
+                McuStartupFailureKind::TransportDisconnected,
+                error.message.clone(),
+            ))
+            .collect();
+        mcu_startup_errors.extend(self.start_clock_calibration_for_identified_mcus(&mcus.events));
         mcu_startup_errors.extend(self.advance_mcu_clock_startups());
         let (config_errors, mcu_configured) = self.advance_mcu_config_startups();
         mcu_startup_errors.extend(config_errors);
@@ -2753,10 +2762,10 @@ mod tests {
         let printer = Printer::new();
         let router = klipper_transport::ResponseRouter::new();
         let waiter = router.register("config", None);
+        let dictionary = klipper_protocol::IdentifyDictionary::default();
         let plan = klipper_transport::McuConfigPlan::new(
-            klipper_transport::IdentifyDictionary::default(),
-            klipper_transport::McuConfigBuilder::new(),
-        );
+            &dictionary, 0, &[], Vec::new(), Vec::new(), Vec::new(),
+        ).unwrap();
         let handshake = klipper_transport::McuConfigHandshake::new(plan, 0);
         printer.mcu_config_startups.lock().unwrap().insert(
             "mcu-config-timeout".to_owned(),
