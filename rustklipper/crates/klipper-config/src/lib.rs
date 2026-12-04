@@ -262,6 +262,16 @@ impl ConfigDocument {
         self.sections.iter().filter(move |section| section.name.starts_with(prefix))
     }
 
+    /// Return all sections whose names begin with the supplied prefix, in source order.
+    pub fn get_prefix_sections(&self, prefix: &str) -> Vec<&ConfigSection> {
+        self.sections.iter().filter(|section| section.name.starts_with(prefix)).collect()
+    }
+
+    /// Alias matching Klipper ConfigWrapper.getsection().
+    pub fn get_section(&self, name: &str) -> Option<&ConfigSection> {
+        self.section(name)
+    }
+
     /// Return option names with a prefix from a named section, in source order.
     pub fn options_with_prefix(&self, section: &str, prefix: &str) -> Vec<&str> {
         self.section(section).map(|section| section.options_with_prefix(prefix).collect())
@@ -409,6 +419,57 @@ impl ConfigDocument {
             }
         }
         Ok(values)
+    }
+
+    /// Parse a two-level nested list using outer and inner separators.
+    /// Empty outer groups are omitted, matching Klipper's getlists() recursion.
+    pub fn get_lists<T, F>(
+        &self, section: &str, option: &str, separators: (char, char),
+        count: Option<usize>, mut parser: F,
+    ) -> Result<Vec<Vec<T>>, ConfigValueError>
+    where F: FnMut(&str) -> Result<T, String> {
+        let raw = self.get_required(section, option)?;
+        let mut result = Vec::new();
+        if raw.trim().is_empty() { return Ok(result); }
+        for group in raw.split(separators.0) {
+            if group.is_empty() { continue; }
+            let mut values = Vec::new();
+            for item in group.split(separators.1).map(str::trim) {
+                if item.is_empty() { continue; }
+                values.push(parser(item).map_err(|_| ConfigValueError::Invalid {
+                    section: section.to_owned(), option: option.to_owned(),
+                    value: item.to_owned(), expected: "nested list element",
+                })?);
+            }
+            if let Some(expected) = count {
+                if values.len() != expected {
+                    return Err(ConfigValueError::ElementCount {
+                        section: section.to_owned(), option: option.to_owned(),
+                        expected, actual: values.len(),
+                    });
+                }
+            }
+            result.push(values);
+        }
+        Ok(result)
+    }
+
+    pub fn get_i64_lists(
+        &self, section: &str, option: &str, separators: (char, char), count: Option<usize>,
+    ) -> Result<Vec<Vec<i64>>, ConfigValueError> {
+        self.get_lists(section, option, separators, count, |value| {
+            value.parse::<i64>().map_err(|error| error.to_string())
+        })
+    }
+
+    pub fn get_f64_lists(
+        &self, section: &str, option: &str, separators: (char, char), count: Option<usize>,
+    ) -> Result<Vec<Vec<f64>>, ConfigValueError> {
+        self.get_lists(section, option, separators, count, |value| {
+            let parsed = value.parse::<f64>().map_err(|error| error.to_string())?;
+            if !parsed.is_finite() { return Err("non-finite float".to_owned()); }
+            Ok(parsed)
+        })
     }
 
     /// Parse a string list, using the supplied fallback when the option is absent.
@@ -870,6 +931,56 @@ impl<'a> TrackedConfigSection<'a> {
             }
         }
         Ok(values)
+    }
+
+    /// Parse a tracked two-level nested list using outer and inner separators.
+    pub fn get_lists<T, F>(
+        &self, option: &str, separators: (char, char), count: Option<usize>,
+        mut parser: F,
+    ) -> Result<Vec<Vec<T>>, ConfigValueError>
+    where F: FnMut(&str) -> Result<T, String> {
+        let raw = self.get_required(option)?;
+        let mut result = Vec::new();
+        if raw.trim().is_empty() { return Ok(result); }
+        for group in raw.split(separators.0) {
+            if group.is_empty() { continue; }
+            let mut values = Vec::new();
+            for item in group.split(separators.1).map(str::trim) {
+                if item.is_empty() { continue; }
+                values.push(parser(item).map_err(|_| ConfigValueError::Invalid {
+                    section: self.section.name.clone(), option: option.to_owned(),
+                    value: item.to_owned(), expected: "nested list element",
+                })?);
+            }
+            if let Some(expected) = count {
+                if values.len() != expected {
+                    return Err(ConfigValueError::ElementCount {
+                        section: self.section.name.clone(), option: option.to_owned(),
+                        expected, actual: values.len(),
+                    });
+                }
+            }
+            result.push(values);
+        }
+        Ok(result)
+    }
+
+    pub fn get_i64_lists(
+        &self, option: &str, separators: (char, char), count: Option<usize>,
+    ) -> Result<Vec<Vec<i64>>, ConfigValueError> {
+        self.get_lists(option, separators, count, |value| {
+            value.parse::<i64>().map_err(|error| error.to_string())
+        })
+    }
+
+    pub fn get_f64_lists(
+        &self, option: &str, separators: (char, char), count: Option<usize>,
+    ) -> Result<Vec<Vec<f64>>, ConfigValueError> {
+        self.get_lists(option, separators, count, |value| {
+            let parsed = value.parse::<f64>().map_err(|error| error.to_string())?;
+            if !parsed.is_finite() { return Err("non-finite float".to_owned()); }
+            Ok(parsed)
+        })
     }
 
     pub fn get_f64_list(
@@ -2508,6 +2619,33 @@ mod tests {
         assert!(matches!(section.get_i64_with_default("missing", None, None, None), Err(ConfigValueError::Missing { .. })));
         assert!(matches!(section.get_bool_with_default("missing", None), Err(ConfigValueError::Missing { .. })));
         assert_eq!(tracker.unused_options(&config).len(), 1);
+    }
+
+    #[test]
+    fn nested_lists_and_prefix_section_queries_match_config_semantics() {
+        let config = ConfigDocument::parse(
+            "[stepper_x]\nvalues = 1, 2; 3, 4;; 5, 6\n[stepper_y]\nvalues = 7, 8\n[printer]\nname = test\n",
+        ).unwrap();
+        assert_eq!(config.get_i64_lists("stepper_x", "values", (';', ','), Some(2)).unwrap(),
+            vec![vec![1, 2], vec![3, 4], vec![5, 6]]);
+        assert_eq!(config.get_f64_lists("stepper_x", "values", (';', ','), Some(2)).unwrap(),
+            vec![vec![1.0, 2.0], vec![3.0, 4.0], vec![5.0, 6.0]]);
+        assert_eq!(config.get_prefix_sections("stepper_").iter().map(|section| section.name()).collect::<Vec<_>>(),
+            vec!["stepper_x", "stepper_y"]);
+        assert_eq!(config.get_section("printer").unwrap().get("name"), Some("test"));
+        assert!(config.get_section("missing").is_none());
+        assert!(matches!(config.get_i64_lists("stepper_x", "values", (';', ','), Some(3)),
+            Err(ConfigValueError::ElementCount { expected: 3, actual: 2, .. })));
+    }
+
+    #[test]
+    fn tracked_nested_lists_register_option_usage() {
+        let config = ConfigDocument::parse("[probe]\nvalues = 1, 2; 3, 4\n").unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let section = tracker.track_section(config.section("probe").unwrap());
+        assert_eq!(section.get_i64_lists("values", (';', ','), Some(2)).unwrap(),
+            vec![vec![1, 2], vec![3, 4]]);
+        assert!(tracker.unused_options(&config).is_empty());
     }
 
     #[test]
