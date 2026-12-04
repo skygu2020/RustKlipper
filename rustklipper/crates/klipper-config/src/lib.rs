@@ -1041,6 +1041,118 @@ impl<'a> TrackedConfigSection<'a> {
         }
     }
 
+    /// Parse an integer option, or return a default without range validation.
+    pub fn get_i64_with_default(
+        &self, option: &str, default: Option<i64>, min: Option<i64>, max: Option<i64>,
+    ) -> Result<i64, ConfigValueError> {
+        let Some(raw) = self.section.get(option) else {
+            if let Some(value) = default { self.tracker.mark_used(&self.section.name, option); return Ok(value); }
+            return Err(ConfigValueError::Missing { section: self.section.name.clone(), option: option.to_owned() });
+        };
+        self.tracker.mark_used(&self.section.name, option);
+        let value = raw.parse::<i64>().map_err(|_| ConfigValueError::Invalid {
+            section: self.section.name.clone(), option: option.to_owned(),
+            value: raw.to_owned(), expected: "integer",
+        })?;
+        if min.is_some_and(|bound| value < bound) || max.is_some_and(|bound| value > bound) {
+            return Err(ConfigValueError::Invalid {
+                section: self.section.name.clone(), option: option.to_owned(),
+                value: raw.to_owned(), expected: "integer within configured bounds",
+            });
+        }
+        Ok(value)
+    }
+
+    /// Parse a finite float with inclusive/exclusive bounds and tracked defaults.
+    pub fn get_f64_with_default(
+        &self, option: &str, default: Option<f64>,
+        min: Option<f64>, max: Option<f64>, above: Option<f64>, below: Option<f64>,
+    ) -> Result<f64, ConfigValueError> {
+        let Some(raw) = self.section.get(option) else {
+            if let Some(value) = default { self.tracker.mark_used(&self.section.name, option); return Ok(value); }
+            return Err(ConfigValueError::Missing { section: self.section.name.clone(), option: option.to_owned() });
+        };
+        self.tracker.mark_used(&self.section.name, option);
+        let value = raw.parse::<f64>().ok().filter(|value| value.is_finite())
+            .ok_or_else(|| ConfigValueError::Invalid {
+                section: self.section.name.clone(), option: option.to_owned(),
+                value: raw.to_owned(), expected: "finite number",
+            })?;
+        if min.is_some_and(|bound| value < bound) || max.is_some_and(|bound| value > bound)
+            || above.is_some_and(|bound| value <= bound) || below.is_some_and(|bound| value >= bound) {
+            return Err(ConfigValueError::Invalid {
+                section: self.section.name.clone(), option: option.to_owned(),
+                value: raw.to_owned(), expected: "number within configured inclusive/exclusive bounds",
+            });
+        }
+        Ok(value)
+    }
+
+    /// Parse a boolean option with an optional tracked default.
+    pub fn get_bool_with_default(
+        &self, option: &str, default: Option<bool>,
+    ) -> Result<bool, ConfigValueError> {
+        let Some(value) = self.get_with_default(option, None, false) else {
+            if let Some(value) = default {
+                self.tracker.mark_used(&self.section.name, option);
+                return Ok(value);
+            }
+            return Err(ConfigValueError::Missing { section: self.section.name.clone(), option: option.to_owned() });
+        };
+        match value.to_ascii_lowercase().as_str() {
+            "1" | "yes" | "true" | "on" => Ok(true),
+            "0" | "no" | "false" | "off" => Ok(false),
+            _ => Err(ConfigValueError::Invalid {
+                section: self.section.name.clone(), option: option.to_owned(),
+                value: value.to_owned(), expected: "boolean",
+            }),
+        }
+    }
+
+    pub fn get_list_with_default(
+        &self, option: &str, default: Option<Vec<String>>,
+        separator: char, count: Option<usize>,
+    ) -> Result<Vec<String>, ConfigValueError> {
+        if self.section.get(option).is_none() {
+            return default.map(|value| { self.tracker.mark_used(&self.section.name, option); value })
+                .ok_or_else(|| ConfigValueError::Missing { section: self.section.name.clone(), option: option.to_owned() });
+        }
+        self.get_list(option, separator, count)
+    }
+
+    pub fn get_i64_list_with_default(
+        &self, option: &str, default: Option<Vec<i64>>,
+        separator: char, count: Option<usize>,
+    ) -> Result<Vec<i64>, ConfigValueError> {
+        if self.section.get(option).is_none() {
+            return default.map(|value| { self.tracker.mark_used(&self.section.name, option); value })
+                .ok_or_else(|| ConfigValueError::Missing { section: self.section.name.clone(), option: option.to_owned() });
+        }
+        self.get_i64_list(option, separator, count)
+    }
+
+    pub fn get_f64_list_with_default(
+        &self, option: &str, default: Option<Vec<f64>>,
+        separator: char, count: Option<usize>,
+    ) -> Result<Vec<f64>, ConfigValueError> {
+        if self.section.get(option).is_none() {
+            return default.map(|value| { self.tracker.mark_used(&self.section.name, option); value })
+                .ok_or_else(|| ConfigValueError::Missing { section: self.section.name.clone(), option: option.to_owned() });
+        }
+        self.get_f64_list(option, separator, count)
+    }
+
+    pub fn get_i64_choice<T: Clone>(
+        &self, option: &str, choices: &[(i64, T)], default: Option<i64>,
+    ) -> Result<T, ConfigValueError> {
+        let value = self.get_i64_with_default(option, default, None, None)?;
+        choices.iter().find(|(choice, _)| *choice == value).map(|(_, result)| result.clone())
+            .ok_or_else(|| ConfigValueError::Invalid {
+                section: self.section.name.clone(), option: option.to_owned(),
+                value: value.to_string(), expected: "one of the configured integer choices",
+            })
+    }
+
     pub fn prefixed_options(
         &self,
         prefix: &str,
@@ -2365,6 +2477,35 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    #[test]
+    fn tracked_typed_getters_mark_present_and_defaulted_options_used() {
+        let config = ConfigDocument::parse(
+            "[probe]\ncount = 4\nratio = 1.5\nenabled = yes\nlabels = a, b\nmode = 2\n",
+        ).unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let section = tracker.track_section(config.section("probe").unwrap());
+        assert_eq!(section.get_i64_with_default("count", Some(1), Some(1), Some(4)).unwrap(), 4);
+        assert_eq!(section.get_i64_with_default("missing_count", Some(9), Some(100), Some(200)).unwrap(), 9);
+        assert_eq!(section.get_f64_with_default("ratio", None, Some(1.0), Some(2.0), Some(1.0), Some(2.0)).unwrap(), 1.5);
+        assert_eq!(section.get_f64_with_default("missing_ratio", Some(8.0), None, None, Some(9.0), None).unwrap(), 8.0);
+        assert!(section.get_bool_with_default("enabled", Some(false)).unwrap());
+        assert!(!section.get_bool_with_default("missing_enabled", Some(false)).unwrap());
+        assert_eq!(section.get_list_with_default("labels", None, ',', Some(2)).unwrap(), vec!["a", "b"]);
+        assert_eq!(section.get_i64_list_with_default("missing_values", Some(vec![1]), ',', Some(5)).unwrap(), vec![1]);
+        assert_eq!(section.get_i64_choice("mode", &[(1, "one"), (2, "two")], None).unwrap(), "two");
+        assert!(tracker.unused_options(&config).is_empty());
+    }
+
+    #[test]
+    fn tracked_typed_getters_do_not_mark_absent_options_without_defaults() {
+        let config = ConfigDocument::parse("[probe]\nknown = 1\n").unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let section = tracker.track_section(config.section("probe").unwrap());
+        assert!(matches!(section.get_i64_with_default("missing", None, None, None), Err(ConfigValueError::Missing { .. })));
+        assert!(matches!(section.get_bool_with_default("missing", None), Err(ConfigValueError::Missing { .. })));
+        assert_eq!(tracker.unused_options(&config).len(), 1);
+    }
 
     #[test]
     fn constrained_float_getter_supports_exclusive_bounds() {
