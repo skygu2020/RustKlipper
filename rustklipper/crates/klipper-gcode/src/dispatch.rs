@@ -214,12 +214,20 @@ impl GCodeDispatcher {
     }
 
     pub fn command_help(&self) -> HashMap<String, String> {
-        self.active_handlers()
+        let mut help: HashMap<String, String> = self.active_handlers()
             .iter()
             .filter_map(|(name, registration)| {
                 registration.help.as_ref().map(|help| (name.clone(), help.clone()))
             })
-            .collect()
+            .collect();
+        // Klipper registers these built-ins with descriptions during dispatcher
+        // initialization, so they are present in HELP before and after ready.
+        help.extend([
+            ("FIRMWARE_RESTART".to_owned(), "Restart firmware, host, and reload config".to_owned()),
+            ("RESTART".to_owned(), "Reload config file and restart host software".to_owned()),
+            ("STATUS".to_owned(), "Report the printer status".to_owned()),
+        ]);
+        help
     }
 
     pub fn registered_commands(&self) -> Vec<String> {
@@ -364,7 +372,7 @@ impl GCodeDispatcher {
                     if !self.ready {
                         lines.push("Printer is not ready - not all commands available.".to_owned());
                     }
-                    lines.push("Available extended commands:".to_owned());
+                    lines.push("Available extended commands:\nFIRMWARE_RESTART: Restart firmware, host, and reload config\nRESTART   : Reload config file and restart host software\nSTATUS    : Report the printer status".to_owned());
                     let mut help = self.command_help().into_iter().collect::<Vec<_>>();
                     help.sort_by(|left, right| left.0.cmp(&right.0));
                     for (name, description) in help {
@@ -600,7 +608,7 @@ mod tests {
         assert!(!dispatcher.is_ready());
         // Reset removes user registrations, but Klipper built-ins remain visible.
         assert_eq!(dispatcher.registered_commands(), vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]);
-        assert!(dispatcher.command_help().is_empty());
+        assert_eq!(dispatcher.command_help().len(), 3);
         let unknown = dispatcher.process_line("M999", true).unwrap();
         assert!(!unknown.handler_found);
         assert!(unknown
@@ -1233,7 +1241,7 @@ mod tests {
         ]);
         let ready_help = dispatcher.process_line("HELP", false).unwrap();
         assert_eq!(ready_help.events, vec![
-            DispatchEvent::Info("Available extended commands:\nTEST_STATUS: Test status command".to_owned())
+            DispatchEvent::Info("Available extended commands:\nFIRMWARE_RESTART: Restart firmware, host, and reload config\nRESTART   : Reload config file and restart host software\nSTATUS    : Report the printer status\nTEST_STATUS: Test status command".to_owned())
         ]);
     }
 
