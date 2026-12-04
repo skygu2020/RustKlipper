@@ -176,7 +176,7 @@ pub enum HeaterRuntimeError {
     InvalidPwmCycleTicks,
     #[error("heater status publication failed: {0}")]
     Status(#[from] crate::PrinterError),
-    #[error("heater sensor fault: {source}")]
+    #[error("heater sensor fault: {0}")]
     SensorConversion(#[from] crate::temperature::TemperatureError),
     #[error("heater verification fault: {0}")]
     Verification(#[from] VerifyHeaterError),
