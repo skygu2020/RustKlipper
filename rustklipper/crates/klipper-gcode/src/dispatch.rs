@@ -599,7 +599,7 @@ mod tests {
 
         assert!(!dispatcher.is_ready());
         // Reset removes user registrations, but Klipper built-ins remain visible.
-        assert_eq!(dispatcher.registered_commands(), vec!["FIRMWARE_RESTART".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned()]);
+        assert_eq!(dispatcher.registered_commands(), vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]);
         assert!(dispatcher.command_help().is_empty());
         let unknown = dispatcher.process_line("M999", true).unwrap();
         assert!(!unknown.handler_found);
@@ -947,10 +947,10 @@ mod tests {
             .register_command("bad_name", false, None, |_| Ok(Vec::new()))
             .is_err());
         dispatcher
-            .register_command("STATUS", true, None, |_| Ok(Vec::new()))
+             .register_command("TEST_DUPLICATE", true, None, |_| Ok(Vec::new()))
             .unwrap();
         assert!(dispatcher
-            .register_command("STATUS", false, None, |_| Ok(Vec::new()))
+            .register_command("TEST_DUPLICATE", false, None, |_| Ok(Vec::new()))
             .is_err());
     }
 
@@ -1192,10 +1192,10 @@ mod tests {
     fn unregister_removes_command_from_both_tables() {
         let mut dispatcher = GCodeDispatcher::new();
         dispatcher
-            .register_command("STATUS", true, None, |_| Ok(Vec::new()))
+            .register_command("TEST_REMOVE", true, None, |_| Ok(Vec::new()))
             .unwrap();
-        assert!(dispatcher.unregister_command("STATUS"));
-        assert!(!dispatcher.process_line("STATUS", true).unwrap().handler_found);
+        assert!(dispatcher.unregister_command("TEST_REMOVE"));
+        assert!(!dispatcher.process_line("TEST_REMOVE", true).unwrap().handler_found);
     }
 
     #[test]
