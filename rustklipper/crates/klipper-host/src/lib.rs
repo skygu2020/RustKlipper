@@ -3952,7 +3952,7 @@ mod tests {
                 },
             },
         ];
-        assert_eq!(printer.dispatch_mcu_analog_in(&events), 0);
+        assert_eq!(printer.dispatch_mcu_analog_in(&events), (0, 0));
         let samples = received.lock().unwrap();
         assert_eq!(samples.len(), 2);
         assert_eq!(samples[0], McuAnalogInReading { clock: 0, raw_value: 2_048, value: 0.5 });
@@ -4007,7 +4007,7 @@ mod tests {
                 receive_time: 1.0,
             },
         };
-        assert_eq!(printer.dispatch_mcu_analog_in(&[event]), 0);
+        assert_eq!(printer.dispatch_mcu_analog_in(&[event]), (0, 0));
         assert_eq!(
             readings.lock().unwrap().as_slice(),
             &[McuAnalogInReading { clock: 100, raw_value: 4_096, value: 1.0 }],
@@ -4092,7 +4092,7 @@ mod tests {
                 receive_time: 1.0,
             },
         };
-        assert_eq!(printer.dispatch_mcu_analog_in(&[event(1), event(2)]), 1);
+        assert_eq!(printer.dispatch_mcu_analog_in(&[event(1), event(2)]), (1, 0));
         assert!(called.load(Ordering::SeqCst));
     }
 
