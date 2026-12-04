@@ -12,7 +12,10 @@ pub mod temperature;
 pub mod heater;
 pub use temperature::{TemperatureError, TemperatureSample, TemperatureSensorRuntime, TemperatureSnapshot, TemperatureSampler, TemperatureTable, Thermistor};
 pub use heater::{HeaterConfig, HeaterControlConfig, HeaterController, HeaterError, HeaterOutput, HeaterOutputPin, HeaterPwmKind, HeaterRuntimeError, PidConfig, PID_PARAM_BASE};
-pub use mcu_config::{HostMcuConfigBuilder, McuAnalogInConfig, McuObjectConfigError, MAX_MCU_SCHEDULE_TICKS};
+pub use mcu_config::{
+    HostMcuConfigBuilder, McuAnalogInConfig, McuObjectConfigError,
+    McuPwmOutConfig, McuPwmOutKind, MAX_MCU_SCHEDULE_TICKS,
+};
 pub use mcu::{McuAnalogInDecodeError, McuAnalogInReport, McuAnalogInSample, McuPollBatch, McuPollError, McuRegistry, McuRegistryError, McuSessionEvent};
 pub use klipper_transport::McuStartupStage;
 mod reactor;
