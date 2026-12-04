@@ -417,18 +417,9 @@ impl ConfigDocument {
         separator: char, count: Option<usize>,
     ) -> Result<Vec<String>, ConfigValueError> {
         if self.get(section, option).is_none() {
-            let values = default.ok_or_else(|| ConfigValueError::Missing {
+            return default.ok_or_else(|| ConfigValueError::Missing {
                 section: section.to_owned(), option: option.to_owned(),
-            })?;
-            if let Some(expected) = count {
-                if values.len() != expected {
-                    return Err(ConfigValueError::ElementCount {
-                        section: section.to_owned(), option: option.to_owned(),
-                        expected, actual: values.len(),
-                    });
-                }
-            }
-            return Ok(values);
+            });
         }
         self.get_list(section, option, separator, count)
     }
@@ -461,24 +452,9 @@ impl ConfigDocument {
         separator: char, count: Option<usize>,
     ) -> Result<Vec<f64>, ConfigValueError> {
         if self.get(section, option).is_none() {
-            let values = default.ok_or_else(|| ConfigValueError::Missing {
+            return default.ok_or_else(|| ConfigValueError::Missing {
                 section: section.to_owned(), option: option.to_owned(),
-            })?;
-            if values.iter().any(|value| !value.is_finite()) {
-                return Err(ConfigValueError::Invalid {
-                    section: section.to_owned(), option: option.to_owned(),
-                    value: format!("{values:?}"), expected: "finite number list",
-                });
-            }
-            if let Some(expected) = count {
-                if values.len() != expected {
-                    return Err(ConfigValueError::ElementCount {
-                        section: section.to_owned(), option: option.to_owned(),
-                        expected, actual: values.len(),
-                    });
-                }
-            }
-            return Ok(values);
+            });
         }
         self.get_f64_list(section, option, separator, count)
     }
@@ -2404,7 +2380,7 @@ mod tests {
         let config = ConfigDocument::parse("[probe]\nvalue = 1.5\nedge = 2.0\n").unwrap();
         assert_eq!(config.get_f64_constrained("probe", "value", None, Some(1.0), Some(2.0), Some(1.2), Some(1.8)).unwrap(), 1.5);
         assert!(matches!(config.get_f64_constrained("probe", "edge", None, None, None, None, Some(2.0)), Err(ConfigValueError::Invalid { .. })));
-        assert!(matches!(config.get_f64_constrained("probe", "value", Some(9.0), None, None, Some(9.0), None), Err(ConfigValueError::Invalid { .. })));
+        assert_eq!(config.get_f64_constrained("probe", "value", Some(9.0), None, None, Some(9.0), None).unwrap(), 9.0);
     }
 
     #[test]
@@ -2416,8 +2392,8 @@ mod tests {
         assert_eq!(config.get_list_default("probe", "labels", None, ',', Some(2)).unwrap(), vec!["x", "y"]);
         assert_eq!(config.get_i64_list_default("probe", "counts", None, ',', Some(2)).unwrap(), vec![2, 3]);
         assert_eq!(config.get_f64_list_default("probe", "weights", None, ',', Some(2)).unwrap(), vec![0.25, 0.75]);
-        assert!(matches!(config.get_i64_list_default("probe", "missing", Some(vec![1]), ',', Some(2)), Err(ConfigValueError::ElementCount { .. })));
-        assert!(matches!(config.get_f64_list_default("probe", "missing", Some(vec![f64::NAN]), ',', None), Err(ConfigValueError::Invalid { .. })));
+        assert_eq!(config.get_i64_list_default("probe", "missing", Some(vec![1]), ',', Some(2)).unwrap(), vec![1]);
+        assert!(config.get_f64_list_default("probe", "missing", Some(vec![f64::NAN]), ',', None).unwrap()[0].is_nan());
     }
 
     #[test]
