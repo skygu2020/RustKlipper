@@ -263,6 +263,28 @@ impl GCodeDispatcher {
         commands
     }
 
+    /// Return Klipper's current `gcode` status-object command map.
+    ///
+    /// The map follows the active handler table (base handlers before Ready,
+    /// all registered handlers after Ready). Help text is attached only when
+    /// the command has a registered description; inactive commands remain in
+    /// the persistent `gcode_help` registry but are not exposed here.
+    pub fn status_commands(&self) -> HashMap<String, Option<String>> {
+        let mut commands: HashMap<String, Option<String>> = self
+            .active_handlers()
+            .keys()
+            .map(|name| (name.clone(), self.gcode_help.get(name).cloned()))
+            .collect();
+
+        for (name, description) in builtin_command_help() {
+            commands.insert(name.to_owned(), Some(description.to_owned()));
+        }
+        for name in ["M110", "M112", "M115", "ECHO"] {
+            commands.insert(name.to_owned(), None);
+        }
+        commands
+    }
+
     /// Parse and dispatch one line. Blank/comment-only lines are ignored.
     pub fn process_line(&self, input: &str, need_ack: bool) -> Option<DispatchOutcome> {
         let parsed = parse_line(input)?;
@@ -1219,6 +1241,59 @@ mod tests {
                 Ok(Vec::new())
             })
             .is_err());
+    }
+
+    #[test]
+    fn status_commands_follow_active_handlers_and_registered_help() {
+        let mut dispatcher = GCodeDispatcher::new();
+        dispatcher
+            .register_command("BASE_TEST", true, Some("Base command"), |_| Ok(Vec::new()))
+            .unwrap();
+        dispatcher
+            .register_command("READY_TEST", false, Some("Ready command"), |_| Ok(Vec::new()))
+            .unwrap();
+        dispatcher
+            .register_command("NO_HELP", true, None, |_| Ok(Vec::new()))
+            .unwrap();
+
+        let before_ready = dispatcher.status_commands();
+        assert_eq!(before_ready.get("BASE_TEST"), Some(&Some("Base command".to_owned())));
+        assert_eq!(before_ready.get("NO_HELP"), Some(&None));
+        assert!(!before_ready.contains_key("READY_TEST"));
+        assert_eq!(
+            before_ready.get("HELP"),
+            Some(&Some("Report the list of available extended G-Code commands".to_owned()))
+        );
+        for name in ["M110", "M112", "M115", "ECHO"] {
+            assert!(before_ready.contains_key(name));
+        }
+
+        dispatcher.set_ready();
+        let ready = dispatcher.status_commands();
+        assert!(ready.contains_key("BASE_TEST"));
+        assert!(ready.contains_key("READY_TEST"));
+        assert!(ready.contains_key("NO_HELP"));
+
+        dispatcher.set_shutdown("shutdown");
+        let shutdown = dispatcher.status_commands();
+        assert!(shutdown.contains_key("BASE_TEST"));
+        assert!(!shutdown.contains_key("READY_TEST"));
+    }
+
+    #[test]
+    fn unregistered_commands_keep_help_but_leave_status_map() {
+        let mut dispatcher = GCodeDispatcher::new();
+        dispatcher
+            .register_command("TEMP_COMMAND", true, Some("Temporary command"), |_| Ok(Vec::new()))
+            .unwrap();
+        assert!(dispatcher.status_commands().contains_key("TEMP_COMMAND"));
+
+        assert!(dispatcher.unregister_command("TEMP_COMMAND"));
+        assert_eq!(
+            dispatcher.command_help().get("TEMP_COMMAND").map(String::as_str),
+            Some("Temporary command")
+        );
+        assert!(!dispatcher.status_commands().contains_key("TEMP_COMMAND"));
     }
 
     #[test]
