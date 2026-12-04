@@ -168,7 +168,10 @@ impl KlippyApiRpcError {
     }
 
     pub fn method_not_found(method: &str) -> Self {
-        Self::new(-32601, format!("Method not found: {method}"))
+        Self::new(
+            -32601,
+            format!("webhooks: No registered callback for path '{method}'"),
+        )
     }
 
     pub fn invalid_request(message: impl Into<String>) -> Self {
@@ -637,10 +640,12 @@ fn gcode_output_response_template(
 }
 
 fn rpc_error_response(id: Value, error: KlippyApiRpcError) -> Value {
+    // Klippy wraps endpoint failures in a WebRequestError object rather than
+    // using JSON-RPC numeric error codes.
     serde_json::json!({
         "id": id,
         "error": {
-            "code": error.code,
+            "error": "WebRequestError",
             "message": error.message,
         }
     })
@@ -875,7 +880,7 @@ mod tests {
                 "params": []
             })).unwrap();
             assert_eq!(response["id"], id);
-            assert_eq!(response["error"]["code"], json!(-32600));
+            assert_eq!(response["error"]["error"], json!(-32600));
         }
     }
 
@@ -889,7 +894,7 @@ mod tests {
                 "params": []
             })).unwrap();
             assert_eq!(response["id"], id);
-            assert_eq!(response["error"]["code"], json!(-32600));
+            assert_eq!(response["error"]["error"], json!(-32600));
         }
     }
 
@@ -1105,7 +1110,7 @@ mod tests {
             "params": { "script": "FAIL\nAFTER" }
         })).unwrap();
 
-        assert_eq!(response["error"]["code"], json!(-32000));
+        assert_eq!(response["error"]["error"], json!(-32000));
         assert_eq!(*calls.lock().unwrap(), Vec::<String>::new());
     }
 
@@ -1119,7 +1124,7 @@ mod tests {
                 "method": "gcode/script",
                 "params": params
             })).unwrap();
-            assert_eq!(response["error"]["code"], json!(-32600));
+            assert_eq!(response["error"]["error"], json!(-32600));
         }
     }
 
@@ -1300,7 +1305,7 @@ mod tests {
             "method": "objects/query",
             "params": { "objects": { "toolhead": "position" } }
         })).unwrap();
-        assert_eq!(response["error"]["code"], json!(-32600));
+        assert_eq!(response["error"]["error"], json!(-32600));
     }
 
     #[test]
@@ -1401,7 +1406,7 @@ mod tests {
             "method": "info",
             "params": { "client_info": "not-an-object" }
         })).unwrap();
-        assert_eq!(response["error"]["code"], -32600);
+        assert_eq!(response["error"]["error"], -32600);
         assert_eq!(
             response["error"]["message"],
             "info client_info parameter must be an object"
@@ -1432,7 +1437,7 @@ mod tests {
         let dispatcher = KlippyApiDispatcher::new();
         let response = dispatcher.dispatch_value(json!({"id":3,"method":"missing"})).unwrap();
         assert_eq!(response["id"], json!(3));
-        assert_eq!(response["error"]["code"], json!(-32601));
+        assert_eq!(response["error"]["error"], json!(-32601));
     }
 
     #[test]
@@ -1864,7 +1869,7 @@ mod async_stream_tests {
         let mut decoder = KlippyApiCodec::default();
         let messages = decoder.push(&bytes[..count]).unwrap();
         assert_eq!(messages[0]["id"], json!(7));
-        assert_eq!(messages[0]["error"]["code"], json!(-32600));
+        assert_eq!(messages[0]["error"]["error"], json!(-32600));
 
         client.shutdown().await.unwrap();
         server_task.abort();
@@ -2195,7 +2200,7 @@ mod async_stream_tests {
             }
         })).unwrap();
         assert_eq!(response["id"], 9);
-        assert_eq!(response["error"]["code"], -32600);
+        assert_eq!(response["error"]["error"], -32600);
     }
 
     #[tokio::test]
