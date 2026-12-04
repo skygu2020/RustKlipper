@@ -10,6 +10,8 @@ use thiserror::Error;
 
 pub const MESSAGE_TERMINATOR: u8 = 0x03;
 pub const DEFAULT_MAX_MESSAGE_SIZE: usize = 20 * 1024 * 1024;
+/// Number of recent API frames retained per active async client connection.
+pub const DEFAULT_REQUEST_LOG_SIZE: usize = 32;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum KlippyApiCodecError {
@@ -239,6 +241,7 @@ pub struct KlippyApiDispatcher {
     remote_clients: std::sync::RwLock<std::collections::HashMap<u64, tokio::sync::mpsc::UnboundedSender<Value>>>,
     remote_methods: std::sync::RwLock<std::collections::HashMap<String, std::collections::HashMap<u64, Map<String, Value>>>>,
     client_info: std::sync::RwLock<std::collections::HashMap<u64, Map<String, Value>>>,
+    request_logs: std::sync::RwLock<std::collections::HashMap<u64, std::collections::VecDeque<String>>>,
     next_remote_connection_id: std::sync::atomic::AtomicU64,
 }
 
@@ -258,6 +261,7 @@ impl KlippyApiDispatcher {
             remote_clients: std::sync::RwLock::new(std::collections::HashMap::new()),
             remote_methods: std::sync::RwLock::new(std::collections::HashMap::new()),
             client_info: std::sync::RwLock::new(std::collections::HashMap::new()),
+            request_logs: std::sync::RwLock::new(std::collections::HashMap::new()),
             next_remote_connection_id: std::sync::atomic::AtomicU64::new(1),
         };
         // Output subscription is connection-local in the async transport.
@@ -301,6 +305,22 @@ impl KlippyApiDispatcher {
         self.client_info.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
+    /// Append a request diagnostic entry to the bounded log for one connection.
+    fn record_connection_request(&self, connection_id: u64, entry: String) {
+        let mut logs = self.request_logs.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let log = logs.entry(connection_id).or_default();
+        if log.len() == DEFAULT_REQUEST_LOG_SIZE {
+            log.pop_front();
+        }
+        log.push_back(entry);
+    }
+
+    /// Snapshot recent request frames for an active async API connection.
+    pub fn connected_request_logs(&self) -> std::collections::HashMap<u64, Vec<String>> {
+        self.request_logs.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter().map(|(id, entries)| (*id, entries.iter().cloned().collect())).collect()
+    }
+
     fn client_info_for_connection(&self, connection_id: u64) -> Option<Map<String, Value>> {
         self.client_info.read().unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&connection_id).cloned()
@@ -316,6 +336,8 @@ impl KlippyApiDispatcher {
             !clients.is_empty()
         });
         self.client_info.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&connection_id);
+        self.request_logs.write().unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&connection_id);
     }
 
@@ -1704,6 +1726,31 @@ mod tests {
     }
 
     #[test]
+    fn connection_request_logs_are_bounded_and_isolated() {
+        let dispatcher = KlippyApiDispatcher::new();
+        let (first, _first_rx) = dispatcher.attach_remote_connection();
+        let (second, _second_rx) = dispatcher.attach_remote_connection();
+        for index in 0..(DEFAULT_REQUEST_LOG_SIZE + 3) {
+            dispatcher.record_connection_request(first, format!("request-{index}"));
+        }
+        dispatcher.record_connection_request(second, "other-client".into());
+        let logs = dispatcher.connected_request_logs();
+        assert_eq!(logs[&first].len(), DEFAULT_REQUEST_LOG_SIZE);
+        assert_eq!(logs[&first][0], "request-3");
+        assert_eq!(logs[&first].last().unwrap(), "request-34");
+        assert_eq!(logs[&second], vec!["other-client"]);
+    }
+
+    #[test]
+    fn disconnect_clears_request_log_for_that_connection() {
+        let dispatcher = KlippyApiDispatcher::new();
+        let (first, _first_rx) = dispatcher.attach_remote_connection();
+        dispatcher.record_connection_request(first, "request".into());
+        dispatcher.detach_remote_connection(first);
+        assert!(!dispatcher.connected_request_logs().contains_key(&first));
+    }
+
+    #[test]
     fn client_info_is_isolated_between_connections_and_replaced_on_update() {
         let dispatcher = KlippyApiDispatcher::new();
         let (first, _first_rx) = dispatcher.attach_remote_connection();
@@ -1806,10 +1853,23 @@ where
                 }
 
                 for decoded in codec.push_recovering(&chunk[..count]) {
-                    let Ok(message) = decoded else {
-                        // Match WebHooks behavior: discard a malformed request without
-                        // terminating the client connection or losing later valid frames.
-                        continue;
+                    let message = match decoded {
+                        Ok(message) => {
+                            dispatcher.record_connection_request(
+                                remote_connection_id,
+                                serde_json::to_string(&message).unwrap_or_else(|_| "<request serialization failed>".into()),
+                            );
+                            message
+                        }
+                        Err(error) => {
+                            dispatcher.record_connection_request(
+                                remote_connection_id,
+                                format!("<malformed frame: {error}>")
+                            );
+                            // Match WebHooks behavior: discard a malformed request without
+                            // terminating the client connection or losing later valid frames.
+                            continue;
+                        }
                     };
                     let method = message.get("method").and_then(Value::as_str);
                     let output_template_request = if method == Some("gcode/subscribe_output") {
