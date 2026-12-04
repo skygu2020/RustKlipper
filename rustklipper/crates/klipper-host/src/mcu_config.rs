@@ -442,8 +442,8 @@ mod tests {
         let oid = builder.add_digital_out("heater_fan", "PA1", false, false, 250_000).unwrap();
         assert_eq!(oid, 0);
         assert_eq!(builder.oid("heater_fan"), Some(0));
-        assert_eq!(builder.config_commands(), &["config_digital_out oid=0 pin=PA1 value=0 default_value=0 max_duration=250000"]);
-        assert_eq!(builder.restart_commands(), &["update_digital_out oid=0 value=0"]);
+        assert_eq!(builder.config_commands(), &["config_digital_out oid=0 pin=PA1 value=0 default_value=0 max_duration=250000".to_owned()]);
+        assert_eq!(builder.restart_commands(), &["update_digital_out oid=0 value=0".to_owned()]);
         assert!(builder.init_commands().is_empty());
         builder.build(&dictionary()).unwrap();
     }
@@ -453,8 +453,8 @@ mod tests {
         let mut builder = HostMcuConfigBuilder::new(true);
         let oid = builder.add_hardware_pwm_out("part_cooling_fan", "PA0", 10_000, 128, 0, 0, 42_000).unwrap();
         assert_eq!(oid, 0);
-        assert_eq!(builder.config_commands(), &["config_pwm_out oid=0 pin=PA0 cycle_ticks=10000 value=128 default_value=0 max_duration=0"]);
-        assert_eq!(builder.restart_commands(), &["queue_pwm_out oid=0 clock=42000 value=128"]);
+        assert_eq!(builder.config_commands(), &["config_pwm_out oid=0 pin=PA0 cycle_ticks=10000 value=128 default_value=0 max_duration=0".to_owned()]);
+        assert_eq!(builder.restart_commands(), &["queue_pwm_out oid=0 clock=42000 value=128".to_owned()]);
         builder.build(&dictionary()).unwrap();
     }
 
@@ -464,11 +464,11 @@ mod tests {
         let oid = builder.add_software_pwm_out("status_led", "PA1", 20_000, 5_000, false, 0, 80_000).unwrap();
         assert_eq!(oid, 0);
         assert_eq!(builder.config_commands(), &[
-            "config_digital_out oid=0 pin=PA1 value=0 default_value=0 max_duration=0",
-            "set_digital_out_pwm_cycle oid=0 cycle_ticks=20000",
+            "config_digital_out oid=0 pin=PA1 value=0 default_value=0 max_duration=0".to_owned(),
+            "set_digital_out_pwm_cycle oid=0 cycle_ticks=20000".to_owned(),
         ]);
         assert!(builder.restart_commands().is_empty());
-        assert_eq!(builder.init_commands(), &["queue_digital_out oid=0 clock=80000 on_ticks=5000"]);
+        assert_eq!(builder.init_commands(), &["queue_digital_out oid=0 clock=80000 on_ticks=5000".to_owned()]);
         builder.build(&dictionary()).unwrap();
     }
 
@@ -487,10 +487,10 @@ mod tests {
         let mut builder = HostMcuConfigBuilder::new(true);
         let oid = builder.add_analog_in("temperature_sensor", "PA0", 12_000, 100, 8, 10_000, 48, 0, 4_080, 5).unwrap();
         assert_eq!(oid, 0);
-        assert_eq!(builder.config_commands(), &["config_analog_in oid=0 pin=PA0"]);
+        assert_eq!(builder.config_commands(), &["config_analog_in oid=0 pin=PA0".to_owned()]);
         assert!(builder.restart_commands().is_empty());
         assert_eq!(builder.init_commands(), &[
-            "query_analog_in oid=0 clock=12000 sample_ticks=100 sample_count=8 rest_ticks=10000 bytes_per_report=48 min_value=0 max_value=4080 range_check_count=5"
+            "query_analog_in oid=0 clock=12000 sample_ticks=100 sample_count=8 rest_ticks=10000 bytes_per_report=48 min_value=0 max_value=4080 range_check_count=5".to_owned()
         ]);
         builder.build(&dictionary()).unwrap();
     }
