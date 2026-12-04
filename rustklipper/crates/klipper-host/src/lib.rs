@@ -3610,7 +3610,7 @@ mod tests {
 
         assert_eq!(
             printer.registered_gcode_commands(),
-            vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
+            vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "REPORT_STATUS".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
         );
         assert_eq!(
             printer.gcode_help(),
@@ -3620,7 +3620,7 @@ mod tests {
         printer.set_ready();
         assert_eq!(
             printer.registered_gcode_commands(),
-            vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "MOVE".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
+            vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "MOVE".to_owned(), "REPORT_STATUS".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
         );
         assert_eq!(printer.gcode_help().len(), 2);
     }
