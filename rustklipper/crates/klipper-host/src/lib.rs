@@ -8,7 +8,7 @@
 pub mod klippy_api;
 pub mod mcu;
 pub mod mcu_config;
-pub use mcu_config::{HostMcuConfigBuilder, McuObjectConfigError, MAX_MCU_SCHEDULE_TICKS};
+pub use mcu_config::{HostMcuConfigBuilder, McuAnalogInConfig, McuObjectConfigError, MAX_MCU_SCHEDULE_TICKS};
 pub use mcu::{McuAnalogInDecodeError, McuAnalogInReport, McuAnalogInSample, McuPollBatch, McuPollError, McuRegistry, McuRegistryError, McuSessionEvent};
 pub use klipper_transport::McuStartupStage;
 mod reactor;
@@ -265,6 +265,10 @@ pub enum PrinterError {
     InvalidAnalogInScale,
     #[error("analog input OID {oid} is already registered for MCU '{mcu}'")]
     DuplicateAnalogIn { mcu: String, oid: u8 },
+    #[error("MCU '{mcu}' has no ADC object named '{object}' in its config builder")]
+    AnalogInObjectNotFound { mcu: String, object: String },
+    #[error("ADC accumulated full-scale value overflows u16 (sample_count={sample_count}, ADC_MAX={adc_max})")]
+    AnalogInScaleOverflow { sample_count: u8, adc_max: u16 },
 }
 
 type ComponentFactory = Arc<
@@ -2826,6 +2830,51 @@ impl Printer {
         Ok(id)
     }
 
+    /// Register a component-owned ADC stream using the sampling metadata
+    /// already attached to the named OID in the MCU config builder.
+    ///
+    /// ADC_MAX remains an explicit MCU identify constant supplied by the
+    /// caller. The accumulated scale is derived as sample_count * ADC_MAX.
+    pub fn register_component_mcu_analog_in_handler_from_config<F>(
+        &self,
+        component: &str,
+        mcu: &str,
+        object: &str,
+        adc_max: u16,
+        handler: F,
+    ) -> Result<u64, PrinterError>
+    where
+        F: Fn(&McuAnalogInReport, &[McuAnalogInReading]) + Send + Sync + 'static,
+    {
+        let mcu = mcu.trim();
+        let builder = self.mcu_config_builder_snapshot(mcu).ok_or_else(|| {
+            PrinterError::AnalogInObjectNotFound {
+                mcu: mcu.to_owned(),
+                object: object.to_owned(),
+            }
+        })?;
+        let config = builder.analog_in_config(object).ok_or_else(|| {
+            PrinterError::AnalogInObjectNotFound {
+                mcu: mcu.to_owned(),
+                object: object.to_owned(),
+            }
+        })?;
+        let max_accumulated_value = u16::try_from(
+            u32::from(config.sample_count) * u32::from(adc_max),
+        ).map_err(|_| PrinterError::AnalogInScaleOverflow {
+            sample_count: config.sample_count,
+            adc_max,
+        })?;
+        self.register_component_mcu_analog_in_handler(
+            component,
+            mcu,
+            config.oid,
+            config.sample_ticks,
+            max_accumulated_value,
+            handler,
+        )
+    }
+
     /// Remove one typed ADC subscription. Existing in-flight callbacks retain
     /// their handler snapshot and may finish after this method returns.
     pub fn unregister_mcu_analog_in_handler(&self, id: u64) -> bool {
@@ -3857,6 +3906,67 @@ mod tests {
             Err(PrinterError::DuplicateAnalogIn { mcu: "mcu".to_owned(), oid: 1 }),
         );
         assert!(printer.unregister_mcu_analog_in_handler(id));
+    }
+
+    #[test]
+    fn component_adc_subscription_uses_builder_oid_and_sampling_metadata() {
+        let printer = Printer::new();
+        printer.with_mcu_config_builder("mcu", |builder| {
+            assert_eq!(builder.add_analog_in(
+                "temperature", "PA0", 0, 100, 8, 10_000, 48, 0, 4_080, 5,
+            ).unwrap(), 0);
+        });
+        let readings = Arc::new(Mutex::new(Vec::new()));
+        let observed = readings.clone();
+        let id = printer.register_component_mcu_analog_in_handler_from_config(
+            "temperature_component", "mcu", "temperature", 512,
+            move |_, samples| observed.lock().unwrap().extend_from_slice(samples),
+        ).unwrap();
+        let event = McuSessionEvent {
+            mcu: "mcu".to_owned(),
+            event: klipper_transport::SessionEvent::DecodedMessage {
+                name: "analog_in_state".to_owned(),
+                params: std::collections::BTreeMap::from([
+                    ("oid".to_owned(), serde_json::Value::from(0)),
+                    ("next_clock".to_owned(), serde_json::Value::from(200_u32)),
+                    ("values".to_owned(), serde_json::json!([0, 16])),
+                ]),
+                receive_time: 1.0,
+            },
+        };
+        assert_eq!(printer.dispatch_mcu_analog_in(&[event]), 0);
+        assert_eq!(
+            readings.lock().unwrap().as_slice(),
+            &[McuAnalogInReading { clock: 100, raw_value: 4_096, value: 1.0 }],
+        );
+        assert!(printer.remove_component_mcu_message_handlers("temperature_component"));
+        assert!(!printer.unregister_mcu_analog_in_handler(id));
+    }
+
+    #[test]
+    fn component_adc_subscription_rejects_missing_metadata_and_scale_overflow() {
+        let printer = Printer::new();
+        assert_eq!(
+            printer.register_component_mcu_analog_in_handler_from_config(
+                "sensor", "mcu", "missing", 512, |_, _| {},
+            ),
+            Err(PrinterError::AnalogInObjectNotFound {
+                mcu: "mcu".to_owned(), object: "missing".to_owned(),
+            }),
+        );
+        printer.with_mcu_config_builder("mcu", |builder| {
+            builder.add_analog_in(
+                "large_batch", "PA0", 0, 1, 16, 10, 48, 0, 65_535, 1,
+            ).unwrap();
+        });
+        assert_eq!(
+            printer.register_component_mcu_analog_in_handler_from_config(
+                "sensor", "mcu", "large_batch", 4_096, |_, _| {},
+            ),
+            Err(PrinterError::AnalogInScaleOverflow {
+                sample_count: 16, adc_max: 4_096,
+            }),
+        );
     }
 
     #[test]
