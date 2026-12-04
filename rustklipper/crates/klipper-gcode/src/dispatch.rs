@@ -269,18 +269,17 @@ impl GCodeDispatcher {
     /// all registered handlers after Ready). Help text is attached only when
     /// the command has a registered description; inactive commands remain in
     /// the persistent `gcode_help` registry but are not exposed here.
-    pub fn status_commands(&self) -> HashMap<String, Option<String>> {
-        let mut commands: HashMap<String, Option<String>> = self
+    pub fn status_commands(&self) -> HashMap<String, HashMap<String, String>> {
+        let mut commands: HashMap<String, HashMap<String, String>> = self
             .active_handlers()
             .keys()
-            .map(|name| (name.clone(), self.gcode_help.get(name).cloned()))
+            .map(|name| (name.clone(), HashMap::new()))
             .collect();
 
-        for (name, description) in builtin_command_help() {
-            commands.insert(name.to_owned(), Some(description.to_owned()));
-        }
-        for name in ["M110", "M112", "M115", "ECHO"] {
-            commands.insert(name.to_owned(), None);
+        for (name, description) in self.gcode_help.iter() {
+            if let Some(fields) = commands.get_mut(name) {
+                fields.insert("help".to_owned(), description.clone());
+            }
         }
         commands
     }
@@ -1257,16 +1256,10 @@ mod tests {
             .unwrap();
 
         let before_ready = dispatcher.status_commands();
-        assert_eq!(before_ready.get("BASE_TEST"), Some(&Some("Base command".to_owned())));
-        assert_eq!(before_ready.get("NO_HELP"), Some(&None));
+        assert_eq!(before_ready.get("BASE_TEST").and_then(|fields| fields.get("help")).map(String::as_str), Some("Base command"));
+        assert_eq!(before_ready.get("NO_HELP"), Some(&HashMap::new()));
         assert!(!before_ready.contains_key("READY_TEST"));
-        assert_eq!(
-            before_ready.get("HELP"),
-            Some(&Some("Report the list of available extended G-Code commands".to_owned()))
-        );
-        for name in ["M110", "M112", "M115", "ECHO"] {
-            assert!(before_ready.contains_key(name));
-        }
+        assert!(!before_ready.contains_key("HELP"));
 
         dispatcher.set_ready();
         let ready = dispatcher.status_commands();
