@@ -117,8 +117,16 @@ pub enum McuStartupFailureKind {
 }
 
 impl McuStartupError {
-    fn new(mcu: String, kind: McuStartupFailureKind, message: impl Into<String>) -> Self {
-        Self { mcu, kind, message: message.into() }
+    fn new(
+        mcu: String,
+        kind: McuStartupFailureKind,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            mcu,
+            kind,
+            message: message.into(),
+        }
     }
 }
 
@@ -2646,13 +2654,17 @@ impl Printer {
             };
         }
         let mcus = self.poll_mcus();
-        let mut mcu_startup_errors: Vec<McuStartupError> = mcus.errors.iter()
+        let mut mcu_startup_errors: Vec<McuStartupError> = mcus
+            .errors
+            .iter()
             .filter(|error| error.disconnected)
-            .map(|error| McuStartupError::new(
-                error.mcu.clone(),
-                McuStartupFailureKind::TransportDisconnected,
-                error.message.clone(),
-            ))
+            .map(|error| {
+                McuStartupError::new(
+                    error.mcu.clone(),
+                    McuStartupFailureKind::TransportDisconnected,
+                    error.message.clone(),
+                )
+            })
             .collect();
         mcu_startup_errors.extend(self.start_clock_calibration_for_identified_mcus(&mcus.events));
         mcu_startup_errors.extend(self.advance_mcu_clock_startups());
@@ -2809,7 +2821,13 @@ mod tests {
         assert!(configured.is_empty());
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].kind, McuStartupFailureKind::ResponseTimeout);
-        assert!(!printer.mcu_config_startups.lock().unwrap().contains_key("mcu-config-timeout"));
+        assert!(
+            !printer
+                .mcu_config_startups
+                .lock()
+                .unwrap()
+                .contains_key("mcu-config-timeout")
+        );
     }
 
     #[test]
