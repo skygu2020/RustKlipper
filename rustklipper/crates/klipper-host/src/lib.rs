@@ -2688,6 +2688,42 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[test]
+    fn managed_clock_startup_times_out_and_keeps_other_mcus_pending() {
+        let printer = Printer::new();
+        let router = klipper_transport::ResponseRouter::new();
+        let expired_waiter = router.register("uptime", None);
+        let active_waiter = router.register("uptime", None);
+
+        printer.mcu_clock_startups.lock().unwrap().insert(
+            "mcu-expired".to_owned(),
+            PendingMcuClockStartup {
+                queue_id: 1,
+                kind: McuClockWaitKind::Uptime,
+                deadline: std::time::Instant::now() - std::time::Duration::from_millis(1),
+                waiter: expired_waiter,
+            },
+        );
+        printer.mcu_clock_startups.lock().unwrap().insert(
+            "mcu-active".to_owned(),
+            PendingMcuClockStartup {
+                queue_id: 2,
+                kind: McuClockWaitKind::Uptime,
+                deadline: mcu_startup_deadline(),
+                waiter: active_waiter,
+            },
+        );
+
+        let errors = printer.advance_mcu_clock_startups();
+
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].mcu, "mcu-expired");
+        assert!(errors[0].message.contains("response timed out"));
+        let pending = printer.mcu_clock_startups.lock().unwrap();
+        assert!(!pending.contains_key("mcu-expired"));
+        assert!(pending.contains_key("mcu-active"));
+    }
+
+    #[test]
     fn config_reinstall_clears_all_managed_mcu_startup_state() {
         let printer = Printer::new();
         printer.mcu_identify_startups.lock().unwrap().insert(
