@@ -3130,7 +3130,7 @@ mod tests {
         let printer = Printer::new();
         printer
             .gcode_dispatcher()
-            .register_command("STATUS", false, None, |_| {
+            .register_command("REPORT_STATUS", false, None, |_| {
                 Ok(vec![DispatchEvent::Info("ready".to_owned())])
             })
             .unwrap();
@@ -3598,7 +3598,7 @@ mod tests {
     fn printer_gcode_introspection_tracks_active_state_and_help() {
         let printer = Printer::new();
         printer
-            .register_gcode_command("STATUS", true, Some("Report status"), |_| {
+            .register_gcode_command("REPORT_STATUS", true, Some("Report status"), |_| {
                 Ok(Vec::new())
             })
             .unwrap();
@@ -3610,7 +3610,7 @@ mod tests {
 
         assert_eq!(
             printer.registered_gcode_commands(),
-            vec!["FIRMWARE_RESTART".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
+            vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
         );
         assert_eq!(
             printer.gcode_help(),
@@ -3620,7 +3620,7 @@ mod tests {
         printer.set_ready();
         assert_eq!(
             printer.registered_gcode_commands(),
-            vec!["FIRMWARE_RESTART".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "MOVE".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
+            vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "MOVE".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
         );
         assert_eq!(printer.gcode_help().len(), 2);
     }
@@ -3926,7 +3926,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             printer.registered_gcode_commands(),
-            vec!["FIRMWARE_RESTART".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "M999".to_owned(), "RESTART".to_owned()]
+            vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "M999".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
         );
         assert_eq!(
             printer.gcode_help().get("M999").map(String::as_str),
@@ -4097,7 +4097,7 @@ mod tests {
 
         printer.install_config(ConfigDocument::parse("[printer]\n").unwrap());
         let dispatcher = printer.gcode_dispatcher();
-        assert_eq!(dispatcher.registered_commands(), vec!["FIRMWARE_RESTART".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned()]);
+        assert_eq!(dispatcher.registered_commands(), vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]);
         assert!(!dispatcher.is_ready());
     }
 
