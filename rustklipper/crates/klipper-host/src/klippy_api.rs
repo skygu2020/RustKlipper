@@ -288,8 +288,11 @@ impl KlippyApiDispatcher {
         let senders = self.remote_clients.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         clients.retain(|connection_id, template| {
             let Some(sender) = senders.get(connection_id) else { return false; };
-            let mut notification = template.clone();
+            let mut notification = Map::new();
             notification.insert("params".to_owned(), Value::Object(params.clone()));
+            // Upstream builds {params: kwargs} and then applies the response
+            // template, so template keys intentionally take precedence.
+            notification.extend(template.clone());
             sender.send(Value::Object(notification)).is_ok()
         });
         if clients.is_empty() {
