@@ -59,6 +59,26 @@ pub enum McuAnalogInDecodeError {
     EmptyValues,
     #[error("analog_in_state values buffer has an incomplete 16-bit sample")]
     OddValueByteCount,
+    #[error("ADC accumulated full-scale value must be nonzero")]
+    ZeroAdcScale,
+}
+
+impl McuAnalogInReport {
+    /// Convert raw accumulated ADC readings to Klipper's normalized 0.0..1.0
+    /// domain. The scale is sample_count * MCU ADC_MAX from identify constants;
+    /// it is deliberately supplied by the caller because ADC_MAX is MCU-specific.
+    pub fn normalized_samples(
+        &self,
+        max_accumulated_value: u16,
+    ) -> Result<Vec<(u32, f64)>, McuAnalogInDecodeError> {
+        if max_accumulated_value == 0 {
+            return Err(McuAnalogInDecodeError::ZeroAdcScale);
+        }
+        let scale = f64::from(max_accumulated_value);
+        Ok(self.samples.iter().map(|sample| {
+            (sample.clock, f64::from(sample.raw_value) / scale)
+        }).collect())
+    }
 }
 
 fn analog_in_u32(params: &BTreeMap<String, Value>, field: &'static str) -> Result<u32, McuAnalogInDecodeError> {
@@ -109,8 +129,9 @@ impl McuSessionEvent {
         }).collect::<Result<Vec<_>, _>>()?;
         let sample_count = bytes.len() / 2;
         let samples = bytes.chunks_exact(2).enumerate().map(|(index, pair)| {
-            let samples_after = u32::try_from(sample_count - index)
-                .unwrap_or(u32::MAX);
+            // The wire's dynamic-field length is one byte, so this count is
+            // bounded to at most 127 complete 16-bit samples.
+            let samples_after = (sample_count - index) as u32;
             McuAnalogInSample {
                 clock: next_clock.wrapping_sub(samples_after.wrapping_mul(report_clock)),
                 raw_value: u16::from_le_bytes([pair[0], pair[1]]),
@@ -737,6 +758,26 @@ mod tests {
             McuAnalogInSample { clock: 800, raw_value: 0x1234 },
             McuAnalogInSample { clock: 900, raw_value: 0xabcd },
         ]);
+    }
+
+    #[test]
+    fn analog_in_report_normalizes_raw_accumulators_using_mcu_full_scale() {
+        let report = McuAnalogInReport {
+            mcu: "mcu".to_owned(),
+            oid: 2,
+            next_clock: 200,
+            samples: vec![
+                McuAnalogInSample { clock: 100, raw_value: 2_048 },
+                McuAnalogInSample { clock: 150, raw_value: 4_096 },
+            ],
+        };
+        let normalized = report.normalized_samples(4_096).unwrap();
+        assert_eq!(normalized[0], (100, 0.5));
+        assert_eq!(normalized[1], (150, 1.0));
+        assert_eq!(
+            report.normalized_samples(0),
+            Err(McuAnalogInDecodeError::ZeroAdcScale),
+        );
     }
 
     #[test]
