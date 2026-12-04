@@ -1,5 +1,5 @@
 //! MCU configuration handshake planning, matching Klipper's get_config flow.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use klipper_protocol::IdentifyDictionary;
 use crate::{PinResolver, PinResolverError};
@@ -307,12 +307,16 @@ impl McuConfigHandshake {
 pub struct OidAllocator {
     next: u16,
     names: BTreeMap<String, u8>,
+    free: BTreeSet<u8>,
 }
 
 impl OidAllocator {
     pub fn new() -> Self { Self::default() }
 
     pub fn allocate(&mut self) -> Result<u8, ConfigError> {
+        if let Some(oid) = self.free.pop_first() {
+            return Ok(oid);
+        }
         if self.next >= u16::from(u8::MAX) {
             return Err(ConfigError::OidExhausted);
         }
@@ -329,6 +333,26 @@ impl OidAllocator {
         let oid = self.allocate()?;
         self.names.insert(name, oid);
         Ok(oid)
+    }
+
+    /// Release a named OID so a component can be unloaded and later reloaded.
+    ///
+    /// Released IDs are reused before extending the allocation range. The
+    /// high-water mark is reduced when the released ID is at the end, while
+    /// interior holes remain available without renumbering live OIDs.
+    pub fn release_named(&mut self, name: &str) -> bool {
+        let Some(oid) = self.names.remove(name) else {
+            return false;
+        };
+        self.free.insert(oid);
+        while self.next > 0 {
+            let tail = (self.next - 1) as u8;
+            if !self.free.remove(&tail) {
+                break;
+            }
+            self.next -= 1;
+        }
+        true
     }
 
     pub fn get(&self, name: &str) -> Option<u8> { self.names.get(name).copied() }
@@ -362,6 +386,44 @@ mod tests {
             ("move_count".into(), Value::from(move_count)),
         ]);
         ConfigResponse::from_params(&params).unwrap()
+    }
+
+    #[test]
+    fn released_named_oids_are_reused_without_renumbering_live_oids() {
+        let mut allocator = OidAllocator::new();
+        assert_eq!(allocator.allocate_named("heater").unwrap(), 0);
+        assert_eq!(allocator.allocate_named("fan").unwrap(), 1);
+        assert_eq!(allocator.allocate_named("sensor").unwrap(), 2);
+
+        assert!(allocator.release_named("fan"));
+        assert_eq!(allocator.get("fan"), None);
+        assert_eq!(allocator.get("sensor"), Some(2));
+        assert_eq!(allocator.allocate_named("replacement").unwrap(), 1);
+        assert_eq!(allocator.get("sensor"), Some(2));
+        assert_eq!(allocator.count(), 3);
+    }
+
+    #[test]
+    fn releasing_tail_oids_shrinks_the_allocation_range() {
+        let mut allocator = OidAllocator::new();
+        assert_eq!(allocator.allocate_named("heater").unwrap(), 0);
+        assert_eq!(allocator.allocate_named("fan").unwrap(), 1);
+        assert_eq!(allocator.allocate_named("sensor").unwrap(), 2);
+
+        assert!(allocator.release_named("sensor"));
+        assert!(allocator.release_named("fan"));
+        assert_eq!(allocator.count(), 1);
+        assert_eq!(allocator.allocate_named("replacement").unwrap(), 1);
+        assert_eq!(allocator.count(), 2);
+    }
+
+    #[test]
+    fn releasing_unknown_or_already_released_oid_is_idempotently_false() {
+        let mut allocator = OidAllocator::new();
+        assert!(!allocator.release_named("missing"));
+        assert_eq!(allocator.allocate_named("heater").unwrap(), 0);
+        assert!(allocator.release_named("heater"));
+        assert!(!allocator.release_named("heater"));
     }
 
     #[test]
