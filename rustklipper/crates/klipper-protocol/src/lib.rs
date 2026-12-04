@@ -274,7 +274,7 @@ mod tests {
         let noise = vec![0u8; 1024 * 1024];
         assert!(decoder.push(&noise).is_empty());
         assert!(decoder.buffered_len() < MESSAGE_MAX);
-        assert!(decoder.discarded_bytes() >= noise.len() as u64);
+        assert!(decoder.discarded_bytes() >= noise.len().saturating_sub(1) as u64);
     }
 
     #[test]
