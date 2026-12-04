@@ -281,6 +281,15 @@ impl GCodeDispatcher {
                 fields.insert("help".to_owned(), description.clone());
             }
         }
+        // The built-in handlers are represented by dedicated dispatch paths
+        // rather than entries in ready_handlers/base_handlers.
+        for name in ["M110", "M112", "M115", "RESTART", "FIRMWARE_RESTART", "ECHO", "STATUS", "HELP"] {
+            commands.entry(name.to_owned()).or_default();
+        }
+        for (name, description) in builtin_command_help() {
+            commands.entry(name.to_owned()).or_default()
+                .insert("help".to_owned(), description.to_owned());
+        }
         commands
     }
 
@@ -1259,7 +1268,13 @@ mod tests {
         assert_eq!(before_ready.get("BASE_TEST").and_then(|fields| fields.get("help")).map(String::as_str), Some("Base command"));
         assert_eq!(before_ready.get("NO_HELP"), Some(&HashMap::new()));
         assert!(!before_ready.contains_key("READY_TEST"));
-        assert!(!before_ready.contains_key("HELP"));
+        assert_eq!(
+            before_ready.get("HELP").and_then(|fields| fields.get("help")).map(String::as_str),
+            Some("Report the list of available extended G-Code commands")
+        );
+        for name in ["M110", "M112", "M115", "ECHO"] {
+            assert_eq!(before_ready.get(name), Some(&HashMap::new()));
+        }
 
         dispatcher.set_ready();
         let ready = dispatcher.status_commands();
