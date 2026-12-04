@@ -407,9 +407,13 @@ impl KlippyApiDispatcher {
         printer: std::sync::Arc<crate::Printer>,
     ) -> Result<(), KlippyApiRpcError> {
         self.register("objects/list", move |_params| {
-            Ok(serde_json::json!({
-                "objects": printer.status_object_names(),
-            }))
+            let mut objects = printer.status_object_names();
+            // G-code is a live Klipper status object backed by the dispatcher,
+            // not an ordinary JSON value in the component object registry.
+            objects.push("gcode".to_owned());
+            objects.sort();
+            objects.dedup();
+            Ok(serde_json::json!({ "objects": objects }))
         })
     }
 
@@ -722,10 +726,22 @@ fn query_printer_status(
         // as an empty status map, then applies the requested field selection.
         // Consequently explicit fields resolve to null while a null selection
         // produces an empty object.
-        let fields = match printer.lookup_object_optional::<Value>(object_name) {
-            Ok(Some(object)) => object.as_object().cloned().unwrap_or_default(),
-            Ok(None) | Err(crate::PrinterError::ObjectTypeMismatch { .. }) => Map::new(),
-            Err(error) => return Err(KlippyApiRpcError::internal(error.to_string())),
+        let fields = if object_name == "gcode" {
+            // GCodeDispatch.get_status(eventtime) exposes {"commands": ...}.
+            // Read it on every query so registration and readiness changes are
+            // reflected even when no component status snapshot was replaced.
+            let mut fields = Map::new();
+            fields.insert(
+                "commands".to_owned(),
+                serde_json::json!(printer.gcode_status_commands()),
+            );
+            fields
+        } else {
+            match printer.lookup_object_optional::<Value>(object_name) {
+                Ok(Some(object)) => object.as_object().cloned().unwrap_or_default(),
+                Ok(None) | Err(crate::PrinterError::ObjectTypeMismatch { .. }) => Map::new(),
+                Err(error) => return Err(KlippyApiRpcError::internal(error.to_string())),
+            }
         };
         let selected = match requested_fields {
             Value::Array(names) => {
