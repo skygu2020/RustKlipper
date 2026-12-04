@@ -65,6 +65,15 @@ pub struct GCodeDispatcher {
     software_version: Option<String>,
 }
 
+const fn builtin_command_help() -> [(&'static str, &'static str); 4] {
+    [
+        ("FIRMWARE_RESTART", "Restart firmware, host, and reload config"),
+        ("HELP", "Report the list of available extended G-Code commands"),
+        ("RESTART", "Reload config file and restart host software"),
+        ("STATUS", "Report the printer status"),
+    ]
+}
+
 impl GCodeDispatcher {
     pub fn new() -> Self {
         Self {
@@ -213,21 +222,36 @@ impl GCodeDispatcher {
         removed
     }
 
+    /// Return help for every registered command, independent of readiness.
+    ///
+    /// This mirrors Klipper's get_command_help(), which exposes the persistent
+    /// gcode_help registry rather than the currently active handler table.
     pub fn command_help(&self) -> HashMap<String, String> {
-        let mut help: HashMap<String, String> = self.active_handlers()
+        let mut help: HashMap<String, String> = self.ready_handlers
             .iter()
             .filter_map(|(name, registration)| {
                 registration.help.as_ref().map(|help| (name.clone(), help.clone()))
             })
             .collect();
-        // Klipper registers these built-ins with descriptions during dispatcher
-        // initialization, so they are present in HELP before and after ready.
-        help.extend([
-            ("FIRMWARE_RESTART".to_owned(), "Restart firmware, host, and reload config".to_owned()),
-            ("RESTART".to_owned(), "Reload config file and restart host software".to_owned()),
-            ("STATUS".to_owned(), "Report the printer status".to_owned()),
-        ]);
+        help.extend(builtin_command_help().into_iter().map(|(name, description)| {
+            (name.to_owned(), description.to_owned())
+        }));
         help
+    }
+
+    /// Return help only for commands active in the current printer state.
+    ///
+    /// Klipper's HELP command walks gcode_handlers, unlike the API
+    /// get_command_help() endpoint which returns all registered descriptions.
+    pub fn active_command_help(&self) -> HashMap<String, String> {
+        let active = self.active_handlers();
+        self.command_help()
+            .into_iter()
+            .filter(|(name, _)| {
+                active.contains_key(name)
+                    || builtin_command_help().iter().any(|(builtin, _)| *builtin == name)
+            })
+            .collect()
     }
 
     pub fn registered_commands(&self) -> Vec<String> {
@@ -373,16 +397,10 @@ impl GCodeDispatcher {
                         lines.push("Printer is not ready - not all commands available.".to_owned());
                     }
                     lines.push("Available extended commands:".to_owned());
-                    // Klipper only exposes the active ready-command help table
-                    // once initialization has completed. Built-in help entries
-                    // are already included by command_help(), so do not add a
-                    // second hard-coded copy here.
-                    if self.ready {
-                        let mut help = self.command_help().into_iter().collect::<Vec<_>>();
-                        help.sort_by(|left, right| left.0.cmp(&right.0));
-                        for (name, description) in help {
-                            lines.push(format!("{name:<10}: {description}"));
-                        }
+                    let mut help = self.active_command_help().into_iter().collect::<Vec<_>>();
+                    help.sort_by(|left, right| left.0.cmp(&right.0));
+                    for (name, description) in help {
+                        lines.push(format!("{name:<10}: {description}"));
                     }
                     events.push(DispatchEvent::Info(lines.join("\n")));
                     handler_found = true;
@@ -614,7 +632,7 @@ mod tests {
         assert!(!dispatcher.is_ready());
         // Reset removes user registrations, but Klipper built-ins remain visible.
         assert_eq!(dispatcher.registered_commands(), vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]);
-        assert_eq!(dispatcher.command_help().len(), 3);
+        assert_eq!(dispatcher.command_help().len(), 4);
         let unknown = dispatcher.process_line("M999", true).unwrap();
         assert!(!unknown.handler_found);
         assert!(unknown
@@ -1234,7 +1252,7 @@ mod tests {
         let help = dispatcher.process_line("HELP", true).unwrap();
         assert_eq!(help.events, vec![
             DispatchEvent::Info(
-                "Printer is not ready - not all commands available.\nAvailable extended commands:".to_owned()
+                "Printer is not ready - not all commands available.\nAvailable extended commands:\nFIRMWARE_RESTART: Restart firmware, host, and reload config\nHELP      : Report the list of available extended G-Code commands\nRESTART   : Reload config file and restart host software\nSTATUS    : Report the printer status".to_owned()
             ),
             DispatchEvent::Ack(None),
         ]);
@@ -1247,7 +1265,7 @@ mod tests {
         ]);
         let ready_help = dispatcher.process_line("HELP", false).unwrap();
         assert_eq!(ready_help.events, vec![
-            DispatchEvent::Info("Available extended commands:\nFIRMWARE_RESTART: Restart firmware, host, and reload config\nRESTART   : Reload config file and restart host software\nSTATUS    : Report the printer status\nTEST_STATUS: Test status command".to_owned())
+            DispatchEvent::Info("Available extended commands:\nFIRMWARE_RESTART: Restart firmware, host, and reload config\nHELP      : Report the list of available extended G-Code commands\nRESTART   : Reload config file and restart host software\nSTATUS    : Report the printer status\nTEST_STATUS: Test status command".to_owned())
         ]);
     }
 
