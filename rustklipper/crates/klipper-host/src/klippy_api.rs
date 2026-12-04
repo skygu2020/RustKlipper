@@ -882,7 +882,7 @@ mod tests {
     fn recovering_decoder_keeps_valid_frames_around_malformed_json() {
         let mut codec = KlippyApiCodec::default();
         let mut input = KlippyApiCodec::encode(&json!({"id":1,"method":"first"})).unwrap();
-        input.extend_from_slice(b"{broken}\\x03");
+        input.extend_from_slice(b"{broken}\x03");
         input.extend(KlippyApiCodec::encode(&json!({"id":2,"method":"last"})).unwrap());
         let frames = codec.push_recovering(&input);
         assert_eq!(frames.len(), 3);
@@ -898,7 +898,7 @@ mod tests {
         assert!(codec.push_recovering(b"12345").iter().any(|frame|
             matches!(frame, Err(KlippyApiCodecError::MessageTooLarge { limit: 4 }))));
         assert!(!codec.is_empty());
-        let frames = codec.push_recovering(b"678\\x03{}\\x03");
+        let frames = codec.push_recovering(b"678\x03{}\x03");
         assert_eq!(frames, vec![Ok(json!({}))]);
         assert!(codec.is_empty());
     }
