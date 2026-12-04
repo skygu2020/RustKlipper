@@ -1213,14 +1213,14 @@ mod tests {
 
         let status = dispatcher.process_line("STATUS", true).unwrap();
         assert_eq!(status.events, vec![
-            DispatchEvent::Error("Printer is not ready\\nKlipper state: Not ready".to_owned()),
+            DispatchEvent::Error("Printer is not ready\nKlipper state: Not ready".to_owned()),
             DispatchEvent::Ack(None),
         ]);
 
         let help = dispatcher.process_line("HELP", true).unwrap();
         assert_eq!(help.events, vec![
             DispatchEvent::Info(
-                "Printer is not ready - not all commands available.\\nAvailable extended commands:\\nTEST_STATUS: Test status command".to_owned()
+                "Printer is not ready - not all commands available.\nAvailable extended commands:\nTEST_STATUS: Test status command".to_owned()
             ),
             DispatchEvent::Ack(None),
         ]);
@@ -1233,7 +1233,7 @@ mod tests {
         ]);
         let ready_help = dispatcher.process_line("HELP", false).unwrap();
         assert_eq!(ready_help.events, vec![
-            DispatchEvent::Info("Available extended commands:\\nTEST_STATUS: Test status command".to_owned())
+            DispatchEvent::Info("Available extended commands:\nTEST_STATUS: Test status command".to_owned())
         ]);
     }
 
