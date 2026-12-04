@@ -54,6 +54,17 @@ pub struct McuAnalogInReading {
     pub value: f64,
 }
 
+/// One ADC sample converted through a configured temperature sensor model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McuTemperatureReading {
+    pub clock: u32,
+    pub raw_value: u16,
+    pub adc_fraction: f64,
+    /// Conversion errors are retained per sample instead of silently dropping
+    /// out-of-range readings from a sensor stream.
+    pub temperature_celsius: Result<f64, temperature::TemperatureError>,
+}
+
 type McuAnalogInHandler = Arc<dyn Fn(&McuAnalogInReport, &[McuAnalogInReading]) + Send + Sync>;
 
 struct McuAnalogInHandlerEntry {
@@ -2933,6 +2944,39 @@ impl Printer {
             config.sample_ticks,
             max_accumulated_value,
             handler,
+        )
+    }
+
+    /// Register a component-owned NTC thermistor stream using the MCU's
+    /// configured ADC OID and ADC_MAX identify constant.
+    ///
+    /// Each raw ADC sample is converted independently. Invalid ADC fractions
+    /// remain visible as per-sample errors in the callback rather than being
+    /// discarded or turning into a fabricated temperature.
+    pub fn register_component_mcu_thermistor_handler<F>(
+        &self,
+        component: &str,
+        mcu: &str,
+        object: &str,
+        thermistor: temperature::Thermistor,
+        handler: F,
+    ) -> Result<u64, PrinterError>
+    where
+        F: Fn(&McuAnalogInReport, &[McuTemperatureReading]) + Send + Sync + 'static,
+    {
+        self.register_component_mcu_analog_in_handler_from_identify(
+            component,
+            mcu,
+            object,
+            move |report, readings| {
+                let converted: Vec<_> = readings.iter().map(|reading| McuTemperatureReading {
+                    clock: reading.clock,
+                    raw_value: reading.raw_value,
+                    adc_fraction: reading.value,
+                    temperature_celsius: thermistor.temperature_celsius(reading.value),
+                }).collect();
+                handler(report, &converted);
+            },
         )
     }
 
