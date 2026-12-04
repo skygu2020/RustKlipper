@@ -239,35 +239,50 @@ impl PinResolver {
     /// Remove declarations introduced between two serialized builder snapshots.
     /// Existing declarations that predate the contribution are left untouched.
     pub fn remove_declarations_between(&mut self, baseline: &Self, after: &Self) {
+        // An alias added by a later component may have moved a reservation
+        // that belonged to the baseline from its symbolic key to a physical
+        // pin. Restore those moves before removing this component's additions.
+        let mut restored_reservations = std::collections::BTreeSet::new();
+        for (pin, owner) in &baseline.reserved {
+            if self.reserved.contains_key(pin) {
+                continue;
+            }
+            if let Some((moved_pin, _)) = after.reserved.iter().find(|(candidate, value)| {
+                !baseline.reserved.contains_key(*candidate)
+                    && *value == owner
+                    && self.reserved.get(*candidate) == Some(*value)
+            }) {
+                let moved_pin = moved_pin.clone();
+                self.reserved.remove(&moved_pin);
+                self.reserved.insert(pin.clone(), owner.clone());
+                restored_reservations.insert(moved_pin);
+            }
+        }
+
+        // A later alias can move a reservation introduced by this component.
+        // Resolve both the original and the current key, and remove it only
+        // when the reservation owner still matches the removed contribution.
+        for (pin, owner) in &after.reserved {
+            if baseline.reserved.contains_key(pin) || restored_reservations.contains(pin) {
+                continue;
+            }
+            let physical_pin = self.aliases.get(pin)
+                .or_else(|| after.aliases.get(pin))
+                .map(String::as_str)
+                .unwrap_or(pin);
+            if self.reserved.get(physical_pin) == Some(owner) {
+                self.reserved.remove(physical_pin);
+            } else if self.reserved.get(pin) == Some(owner) {
+                self.reserved.remove(pin);
+            }
+        }
+
         let added_aliases: Vec<String> = after.aliases.keys()
             .filter(|name| !baseline.aliases.contains_key(*name))
             .cloned()
             .collect();
         for alias in added_aliases {
             self.aliases.remove(&alias);
-        }
-
-        let added_reservations: Vec<String> = after.reserved.keys()
-            .filter(|pin| !baseline.reserved.contains_key(*pin))
-            .cloned()
-            .collect();
-        for pin in added_reservations {
-            self.reserved.remove(&pin);
-        }
-
-        // If this contribution introduced an alias that moved an existing
-        // reservation from its symbolic key to a physical key, move it back.
-        for (pin, owner) in &baseline.reserved {
-            if !self.reserved.contains_key(pin) {
-                if let Some((moved_pin, _)) = after.reserved.iter().find(|(candidate, value)| {
-                    !baseline.reserved.contains_key(*candidate)
-                        && *value == owner
-                        && self.reserved.get(*candidate) == Some(*value)
-                }) {
-                    self.reserved.remove(moved_pin);
-                    self.reserved.insert(pin.clone(), owner.clone());
-                }
-            }
         }
     }
 
