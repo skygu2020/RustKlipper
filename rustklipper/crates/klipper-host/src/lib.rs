@@ -2155,7 +2155,10 @@ impl Printer {
                 message: "no component MCU config builder is registered".to_owned(),
             }
         })?;
-        let handshake = self.mcus.with_session(normalized, |session| {
+        let session = self.mcus.session_handle(normalized).ok_or_else(|| {
+            McuRegistryError::SessionNotFound { name: normalized.to_owned() }
+        })?;
+        let handshake = self.mcus.with_session_handle(normalized, &session, |session| {
             let dictionary = session.identify_dictionary().ok_or_else(|| {
                 "MCU identify dictionary is not installed".to_owned()
             })?;
@@ -2175,11 +2178,12 @@ impl Printer {
                 name: normalized.to_owned(),
             }),
         };
-        self.start_managed_mcu_config_handshake(
+        self.start_managed_mcu_config_handshake_for_session(
             normalized,
             queue_id,
             handshake,
             firmware_restart,
+            session,
         )
     }
 
@@ -2198,15 +2202,32 @@ impl Printer {
         if normalized.is_empty() {
             return Err(McuRegistryError::EmptyName);
         }
+        let session = self.mcus.session_handle(normalized).ok_or_else(|| {
+            McuRegistryError::SessionNotFound { name: normalized.to_owned() }
+        })?;
+        self.start_managed_mcu_config_handshake_for_session(
+            normalized,
+            queue_id,
+            handshake,
+            firmware_restart,
+            session,
+        )
+    }
+
+    fn start_managed_mcu_config_handshake_for_session(
+        &self,
+        normalized: &str,
+        queue_id: u64,
+        handshake: klipper_transport::McuConfigHandshake,
+        firmware_restart: bool,
+        session: Arc<Mutex<klipper_transport::ReliableSerialSession>>,
+    ) -> Result<(), McuRegistryError> {
         if handshake.stage() != klipper_transport::ConfigHandshakeStage::AwaitingInitialResponse {
             return Err(McuRegistryError::SessionOperation {
                 name: normalized.to_owned(),
                 message: "config handshake must be at AwaitingInitialResponse".to_owned(),
             });
         }
-        let session = self.mcus.session_handle(normalized).ok_or_else(|| {
-            McuRegistryError::SessionNotFound { name: normalized.to_owned() }
-        })?;
         let mut pending = self.mcu_config_startups.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.contains_key(normalized) {
