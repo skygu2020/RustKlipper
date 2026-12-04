@@ -14,7 +14,7 @@ pub use temperature::{TemperatureError, TemperatureSample, TemperatureSensorRunt
 pub use heater::{
     HeaterConfig, HeaterControlConfig, HeaterController, HeaterError, HeaterOutput,
     HeaterOutputPin, HeaterPwmKind, HeaterRuntimeError, HeaterStatus, PidConfig,
-    PID_PARAM_BASE,
+    VerifyHeater, VerifyHeaterConfig, VerifyHeaterError, PID_PARAM_BASE,
 };
 pub use mcu_config::{
     HostMcuConfigBuilder, McuAnalogInConfig, McuObjectConfigError,
