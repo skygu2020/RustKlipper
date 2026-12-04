@@ -43,6 +43,20 @@ pub struct McuAnalogInConfig {
     pub sample_count: u8,
 }
 
+/// Runtime metadata for a configured PWM output. The queue identifier is
+/// session-owned and is intentionally supplied separately by the MCU runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McuPwmOutConfig {
+    pub oid: u8,
+    pub kind: McuPwmOutKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McuPwmOutKind {
+    Hardware { cycle_ticks: u32 },
+    Software { cycle_ticks: u32 },
+}
+
 /// Collects one MCU's host-side configuration declarations.
 ///
 /// This type does not infer firmware commands from generic printer config.
@@ -56,6 +70,7 @@ pub struct HostMcuConfigBuilder {
     restart_lines: Vec<String>,
     init_lines: Vec<String>,
     analog_inputs: BTreeMap<String, McuAnalogInConfig>,
+    pwm_outputs: BTreeMap<String, McuPwmOutConfig>,
 }
 
 impl Default for HostMcuConfigBuilder {
@@ -74,6 +89,7 @@ impl HostMcuConfigBuilder {
             restart_lines: Vec::new(),
             init_lines: Vec::new(),
             analog_inputs: BTreeMap::new(),
+            pwm_outputs: BTreeMap::new(),
         }
     }
 
@@ -89,6 +105,11 @@ impl HostMcuConfigBuilder {
     /// Return the ADC sampling metadata associated with a named OID.
     pub fn analog_in_config(&self, name: &str) -> Option<McuAnalogInConfig> {
         self.analog_inputs.get(name).copied()
+    }
+
+    /// Return the PWM mode and cycle metadata for a named output object.
+    pub fn pwm_out_config(&self, name: &str) -> Option<McuPwmOutConfig> {
+        self.pwm_outputs.get(name).copied()
     }
 
     /// Release a named OID owned by a component being unloaded.
@@ -129,6 +150,7 @@ impl HostMcuConfigBuilder {
         remove_added(&mut self.restart_lines, &baseline.restart_lines);
         remove_added(&mut self.init_lines, &baseline.init_lines);
         self.analog_inputs.retain(|name, _| baseline.analog_inputs.contains_key(name));
+        self.pwm_outputs.retain(|name, _| baseline.pwm_outputs.contains_key(name));
     }
 
     /// Remove only the declarations added between `baseline` and `after`.
@@ -171,6 +193,9 @@ impl HostMcuConfigBuilder {
         self.analog_inputs.retain(|name, _| {
             baseline.analog_inputs.contains_key(name) || !after.analog_inputs.contains_key(name)
         });
+        self.pwm_outputs.retain(|name, _| {
+            baseline.pwm_outputs.contains_key(name) || !after.pwm_outputs.contains_key(name)
+        });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -181,6 +206,7 @@ impl HostMcuConfigBuilder {
             && self.restart_lines.is_empty()
             && self.init_lines.is_empty()
             && self.analog_inputs.is_empty()
+            && self.pwm_outputs.is_empty()
     }
 
     pub fn alias_pin(
@@ -216,7 +242,12 @@ impl HostMcuConfigBuilder {
         if max_duration_ticks != 0 && start_value != shutdown_value {
             return Err(McuObjectConfigError::UnsafeDigitalOutDuration);
         }
-        let oid = self.allocate_oid(name).map_err(McuObjectConfigError::Oid)?;
+        let name = name.into();
+        let oid = self.allocate_oid(name.clone()).map_err(McuObjectConfigError::Oid)?;
+        self.pwm_outputs.insert(name, McuPwmOutConfig {
+            oid,
+            kind: McuPwmOutKind::Software { cycle_ticks },
+        });
         let pin = pin.into();
         self.add_config_command(format!(
             "config_digital_out oid={oid} pin={pin} value={} default_value={} max_duration={max_duration_ticks}",
@@ -327,7 +358,12 @@ impl HostMcuConfigBuilder {
         if max_duration_ticks != 0 && start_value != shutdown_value {
             return Err(McuObjectConfigError::UnsafeDigitalOutDuration);
         }
-        let oid = self.allocate_oid(name).map_err(McuObjectConfigError::Oid)?;
+        let name = name.into();
+        let oid = self.allocate_oid(name.clone()).map_err(McuObjectConfigError::Oid)?;
+        self.pwm_outputs.insert(name, McuPwmOutConfig {
+            oid,
+            kind: McuPwmOutKind::Hardware { cycle_ticks },
+        });
         let pin = pin.into();
         self.add_config_command(format!(
             "config_pwm_out oid={oid} pin={pin} cycle_ticks={cycle_ticks} value={start_value} default_value={shutdown_value} max_duration={max_duration_ticks}"
