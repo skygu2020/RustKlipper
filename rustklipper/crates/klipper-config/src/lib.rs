@@ -430,18 +430,9 @@ impl ConfigDocument {
         separator: char, count: Option<usize>,
     ) -> Result<Vec<i64>, ConfigValueError> {
         if self.get(section, option).is_none() {
-            let values = default.ok_or_else(|| ConfigValueError::Missing {
+            return default.ok_or_else(|| ConfigValueError::Missing {
                 section: section.to_owned(), option: option.to_owned(),
-            })?;
-            if let Some(expected) = count {
-                if values.len() != expected {
-                    return Err(ConfigValueError::ElementCount {
-                        section: section.to_owned(), option: option.to_owned(),
-                        expected, actual: values.len(),
-                    });
-                }
-            }
-            return Ok(values);
+            });
         }
         self.get_i64_list(section, option, separator, count)
     }
@@ -2384,10 +2375,11 @@ mod tests {
     }
 
     #[test]
-    fn typed_list_getters_support_defaults_and_validate_default_counts() {
+    fn typed_list_getters_preserve_unvalidated_upstream_defaults() {
         let config = ConfigDocument::parse("[probe]\nlabels = x, y\ncounts = 2, 3\nweights = 0.25, 0.75\n").unwrap();
         assert_eq!(config.get_list_default("probe", "missing", Some(vec!["a".into(), "b".into()]), ',', Some(2)).unwrap(), vec!["a", "b"]);
         assert_eq!(config.get_i64_list_default("probe", "missing", Some(vec![4, 5]), ',', Some(2)).unwrap(), vec![4, 5]);
+        assert_eq!(config.get_i64_list_default("probe", "missing", Some(vec![1]), ',', Some(2)).unwrap(), vec![1]);
         assert_eq!(config.get_f64_list_default("probe", "missing", Some(vec![0.1, 0.9]), ',', Some(2)).unwrap(), vec![0.1, 0.9]);
         assert_eq!(config.get_list_default("probe", "labels", None, ',', Some(2)).unwrap(), vec!["x", "y"]);
         assert_eq!(config.get_i64_list_default("probe", "counts", None, ',', Some(2)).unwrap(), vec![2, 3]);
