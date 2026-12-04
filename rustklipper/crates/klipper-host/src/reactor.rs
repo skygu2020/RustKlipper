@@ -422,6 +422,24 @@ impl Reactor {
         }
     }
 
+    /// Drive the reactor until the caller's shutdown predicate becomes true.
+    ///
+    /// The predicate is checked before each wait/dispatch cycle. max_wait
+    /// bounds how long an idle reactor can go without rechecking it; task
+    /// registration and timer updates still wake the underlying condition
+    /// variable immediately. The return value is the total number of callbacks
+    /// dispatched by this run.
+    pub fn run_until<F>(&self, mut should_stop: F, max_wait: Duration) -> usize
+    where
+        F: FnMut() -> bool,
+    {
+        let mut dispatched = 0usize;
+        while !should_stop() {
+            dispatched = dispatched.saturating_add(self.run_once(max_wait));
+        }
+        dispatched
+    }
+
     /// Execute all tasks due at the supplied monotonic time.
     ///
     /// Timer callbacks receive the current dispatch time and choose their next
@@ -968,6 +986,34 @@ mod tests {
 
         assert_eq!(reactor.run_once(Duration::MAX), 1);
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn run_until_drives_periodic_work_until_shutdown_predicate() {
+        let reactor = Reactor::new();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let callback_count = Arc::new(AtomicUsize::new(0));
+        let observed_stop = stop.clone();
+        let observed_count = callback_count.clone();
+
+        reactor.register_timer(
+            Duration::ZERO,
+            Some(Duration::from_millis(1)),
+            move || {
+                let count = observed_count.fetch_add(1, Ordering::SeqCst) + 1;
+                if count == 3 {
+                    observed_stop.store(true, Ordering::SeqCst);
+                }
+            },
+        ).unwrap();
+
+        let dispatched = reactor.run_until(
+            || stop.load(Ordering::SeqCst),
+            Duration::from_secs(1),
+        );
+        assert_eq!(dispatched, 3);
+        assert_eq!(callback_count.load(Ordering::SeqCst), 3);
+        assert_eq!(reactor.pending_tasks(), 0);
     }
 
     #[test]
