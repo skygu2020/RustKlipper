@@ -3001,7 +3001,7 @@ mod tests {
     #[test]
     fn tracked_bounded_and_choice_getters_cover_defaults_validation_and_usage() {
         let config = ConfigDocument::parse(
-            "[probe]\\ncount = 4\\nratio = 1.5\\nedge = 2.0\\nmode = fast\\ninvalid = unknown\\n",
+            "[probe]\ncount = 4\nratio = 1.5\nedge = 2.0\nmode = fast\ninvalid = unknown\n",
         ).unwrap();
         let tracker = ConfigUsageTracker::new();
         let section = tracker.track_section(config.section("probe").unwrap());
@@ -3023,7 +3023,7 @@ mod tests {
 
     #[test]
     fn tracked_bounded_getters_do_not_mark_missing_options_without_defaults() {
-        let config = ConfigDocument::parse("[probe]\\nknown = 1\\n").unwrap();
+        let config = ConfigDocument::parse("[probe]\nknown = 1\n").unwrap();
         let tracker = ConfigUsageTracker::new();
         let section = tracker.track_section(config.section("probe").unwrap());
         assert!(matches!(section.get_i64_bounded("missing_int", None, None, None), Err(ConfigValueError::Missing { .. })));
