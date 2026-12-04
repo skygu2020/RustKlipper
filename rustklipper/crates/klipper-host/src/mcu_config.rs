@@ -32,6 +32,15 @@ pub enum McuObjectConfigError {
 /// Klipper's MCU command scheduler uses signed 31-bit future clock deltas.
 pub const MAX_MCU_SCHEDULE_TICKS: u32 = (1 << 31) - 1;
 
+/// Sampling metadata retained alongside an ADC OID for runtime report decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McuAnalogInConfig {
+    pub oid: u8,
+    /// MCU clock ticks between consecutive samples in one report.
+    pub sample_ticks: u32,
+    pub sample_count: u8,
+}
+
 /// Collects one MCU's host-side configuration declarations.
 ///
 /// This type does not infer firmware commands from generic printer config.
@@ -44,6 +53,7 @@ pub struct HostMcuConfigBuilder {
     config_lines: Vec<String>,
     restart_lines: Vec<String>,
     init_lines: Vec<String>,
+    analog_inputs: BTreeMap<String, McuAnalogInConfig>,
 }
 
 impl Default for HostMcuConfigBuilder {
@@ -61,6 +71,7 @@ impl HostMcuConfigBuilder {
             config_lines: Vec::new(),
             restart_lines: Vec::new(),
             init_lines: Vec::new(),
+            analog_inputs: BTreeMap::new(),
         }
     }
 
@@ -71,6 +82,11 @@ impl HostMcuConfigBuilder {
 
     pub fn oid(&self, name: &str) -> Option<u8> {
         self.oids.get(name)
+    }
+
+    /// Return the ADC sampling metadata associated with a named OID.
+    pub fn analog_in_config(&self, name: &str) -> Option<McuAnalogInConfig> {
+        self.analog_inputs.get(name).copied()
     }
 
     /// Release a named OID owned by a component being unloaded.
@@ -110,6 +126,7 @@ impl HostMcuConfigBuilder {
         remove_added(&mut self.config_lines, &baseline.config_lines);
         remove_added(&mut self.restart_lines, &baseline.restart_lines);
         remove_added(&mut self.init_lines, &baseline.init_lines);
+        self.analog_inputs.retain(|name, _| baseline.analog_inputs.contains_key(name));
     }
 
     /// Remove only the declarations added between `baseline` and `after`.
@@ -149,6 +166,9 @@ impl HostMcuConfigBuilder {
         remove_delta(&mut self.config_lines, &baseline.config_lines, &after.config_lines);
         remove_delta(&mut self.restart_lines, &baseline.restart_lines, &after.restart_lines);
         remove_delta(&mut self.init_lines, &baseline.init_lines, &after.init_lines);
+        self.analog_inputs.retain(|name, _| {
+            baseline.analog_inputs.contains_key(name) || !after.analog_inputs.contains_key(name)
+        });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -158,6 +178,7 @@ impl HostMcuConfigBuilder {
             && self.config_lines.is_empty()
             && self.restart_lines.is_empty()
             && self.init_lines.is_empty()
+            && self.analog_inputs.is_empty()
     }
 
     pub fn alias_pin(
@@ -231,7 +252,13 @@ impl HostMcuConfigBuilder {
         if min_value > max_value {
             return Err(McuObjectConfigError::InvalidAdcRange { min: min_value, max: max_value });
         }
-        let oid = self.allocate_oid(name).map_err(McuObjectConfigError::Oid)?;
+        let name = name.into();
+        let oid = self.allocate_oid(name.clone()).map_err(McuObjectConfigError::Oid)?;
+        self.analog_inputs.insert(name, McuAnalogInConfig {
+            oid,
+            sample_ticks,
+            sample_count,
+        });
         let pin = pin.into();
         self.add_config_command(format!("config_analog_in oid={oid} pin={pin}"));
         self.add_init_command(format!(
@@ -493,6 +520,24 @@ mod tests {
             "query_analog_in oid=0 clock=12000 sample_ticks=100 sample_count=8 rest_ticks=10000 bytes_per_report=48 min_value=0 max_value=4080 range_check_count=5".to_owned()
         ]);
         builder.build(&dictionary()).unwrap();
+    }
+
+    #[test]
+    fn analog_input_sampling_metadata_tracks_oid_and_is_removed_with_component_delta() {
+        let baseline = HostMcuConfigBuilder::default();
+        let mut after = baseline.clone();
+        let oid = after.add_analog_in(
+            "temperature_sensor", "PA0", 12_000, 100, 8, 10_000, 48, 0, 4_080, 5,
+        ).unwrap();
+        assert_eq!(after.analog_in_config("temperature_sensor"), Some(McuAnalogInConfig {
+            oid, sample_ticks: 100, sample_count: 8,
+        }));
+        let mut current = after.clone();
+        current.add_digital_out("fan", "PA1", false, false, 0).unwrap();
+        current.remove_contributions_between(&baseline, &after);
+        assert_eq!(current.analog_in_config("temperature_sensor"), None);
+        assert_eq!(current.oid("temperature_sensor"), None);
+        assert_eq!(current.oid("fan"), Some(1));
     }
 
     #[test]
