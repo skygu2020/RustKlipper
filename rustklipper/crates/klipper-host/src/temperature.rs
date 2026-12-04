@@ -174,6 +174,73 @@ pub struct TemperatureSampler {
     samples: VecDeque<TemperatureSample>,
 }
 
+/// Shared runtime state for one configured MCU temperature sensor.
+#[derive(Debug)]
+pub struct TemperatureSensorRuntime {
+    sampler: std::sync::Mutex<TemperatureSampler>,
+    conversion_errors: std::sync::atomic::AtomicU64,
+    last_error: std::sync::Mutex<Option<TemperatureError>>,
+}
+
+impl TemperatureSensorRuntime {
+    pub fn new(window_size: usize) -> Result<Self, TemperatureError> {
+        Ok(Self {
+            sampler: std::sync::Mutex::new(TemperatureSampler::new(window_size)?),
+            conversion_errors: std::sync::atomic::AtomicU64::new(0),
+            last_error: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// Record one converted sample or retain its conversion failure for
+    /// diagnostics. A failed sample does not disturb the rolling window.
+    pub fn record(
+        &self,
+        clock: u32,
+        temperature: Result<f64, TemperatureError>,
+    ) -> Result<TemperatureSnapshot, TemperatureError> {
+        match temperature {
+            Ok(value) => {
+                let snapshot = self.sampler.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(clock, value)?;
+                *self.last_error.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                Ok(snapshot)
+            }
+            Err(error) => {
+                self.conversion_errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                *self.last_error.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> Option<TemperatureSnapshot> {
+        self.sampler.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot()
+    }
+
+    pub fn conversion_error_count(&self) -> u64 {
+        self.conversion_errors.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn last_error(&self) -> Option<TemperatureError> {
+        self.last_error.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn clear(&self) {
+        self.sampler.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        *self.last_error.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
 impl TemperatureSampler {
     pub fn new(capacity: usize) -> Result<Self, TemperatureError> {
         if capacity == 0 {
