@@ -19,6 +19,12 @@ pub enum McuObjectConfigError {
     InvalidMaxDuration { actual: u32, max: u32 },
     #[error("software PWM on_ticks {actual} exceeds cycle_ticks {cycle}")]
     InvalidPwmOnTicks { actual: u32, cycle: u32 },
+    #[error("ADC sample_count must be nonzero")]
+    InvalidAdcSampleCount,
+    #[error("ADC bytes_per_report must be an even value in 2..=48; got {actual}")]
+    InvalidAdcReportSize { actual: u8 },
+    #[error("ADC minimum sample value {min} exceeds maximum {max}")]
+    InvalidAdcRange { min: u16, max: u16 },
 }
 
 /// Klipper's MCU command scheduler uses signed 31-bit future clock deltas.
@@ -195,6 +201,40 @@ impl HostMcuConfigBuilder {
         Ok(oid)
     }
 
+    /// Register a periodically sampled MCU ADC input. Thresholds are raw
+    /// accumulated ADC values (the firmware compares the sum of each sample
+    /// batch), and bytes_per_report is the firmware's packed report buffer size.
+    pub fn add_analog_in(
+        &mut self,
+        name: impl Into<String>,
+        pin: impl Into<String>,
+        initial_clock: u32,
+        sample_ticks: u32,
+        sample_count: u8,
+        rest_ticks: u32,
+        bytes_per_report: u8,
+        min_value: u16,
+        max_value: u16,
+        range_check_count: u8,
+    ) -> Result<u8, McuObjectConfigError> {
+        if sample_count == 0 {
+            return Err(McuObjectConfigError::InvalidAdcSampleCount);
+        }
+        if !(2..=48).contains(&bytes_per_report) || bytes_per_report % 2 != 0 {
+            return Err(McuObjectConfigError::InvalidAdcReportSize { actual: bytes_per_report });
+        }
+        if min_value > max_value {
+            return Err(McuObjectConfigError::InvalidAdcRange { min: min_value, max: max_value });
+        }
+        let oid = self.allocate_oid(name).map_err(McuObjectConfigError::Oid)?;
+        let pin = pin.into();
+        self.add_config_command(format!("config_analog_in oid={oid} pin={pin}"));
+        self.add_init_command(format!(
+            "query_analog_in oid={oid} clock={initial_clock} sample_ticks={sample_ticks} sample_count={sample_count} rest_ticks={rest_ticks} bytes_per_report={bytes_per_report} min_value={min_value} max_value={max_value} range_check_count={range_check_count}"
+        ));
+        Ok(oid)
+    }
+
     /// Register software PWM using the firmware's digital-output timer.
     /// The initial queued pulse is sent as an init command, while the pin
     /// configuration and PWM cycle are included in the config CRC.
@@ -324,7 +364,9 @@ mod tests {
                 "config_pwm_out oid=%c pin=%u cycle_ticks=%u value=%c default_value=%c max_duration=%u": 8,
                 "queue_pwm_out oid=%c clock=%u value=%hu": 9,
                 "set_digital_out_pwm_cycle oid=%c cycle_ticks=%u": 10,
-                "queue_digital_out oid=%c clock=%u on_ticks=%u": 11
+                "queue_digital_out oid=%c clock=%u on_ticks=%u": 11,
+                "config_analog_in oid=%c pin=%u": 12,
+                "query_analog_in oid=%c clock=%u sample_ticks=%u sample_count=%c rest_ticks=%u bytes_per_report=%c min_value=%hu max_value=%hu range_check_count=%c": 13
             },
             "responses": {}
         }"#).unwrap()
@@ -430,6 +472,30 @@ mod tests {
         let mut builder = HostMcuConfigBuilder::new(true);
         assert!(matches!(builder.add_software_pwm_out("bad_pulse", "PA0", 100, 101, false, 0, 0), Err(McuObjectConfigError::InvalidPwmOnTicks { .. })));
         assert!(matches!(builder.add_software_pwm_out("unsafe", "PA0", 100, 25, false, 1, 0), Err(McuObjectConfigError::UnsafeDigitalOutDuration)));
+        assert_eq!(builder.oid_count(), 0);
+        assert!(builder.config_commands().is_empty());
+        assert!(builder.init_commands().is_empty());
+    }
+
+    #[test]
+    fn analog_input_emits_config_and_periodic_query_init() {
+        let mut builder = HostMcuConfigBuilder::new(true);
+        let oid = builder.add_analog_in("temperature_sensor", "PA0", 12_000, 100, 8, 10_000, 48, 0, 4_080, 5).unwrap();
+        assert_eq!(oid, 0);
+        assert_eq!(builder.config_commands(), &["config_analog_in oid=0 pin=PA0"]);
+        assert!(builder.restart_commands().is_empty());
+        assert_eq!(builder.init_commands(), &[
+            "query_analog_in oid=0 clock=12000 sample_ticks=100 sample_count=8 rest_ticks=10000 bytes_per_report=48 min_value=0 max_value=4080 range_check_count=5"
+        ]);
+        builder.build(&dictionary()).unwrap();
+    }
+
+    #[test]
+    fn analog_input_rejects_invalid_batch_parameters_without_allocating_oid() {
+        let mut builder = HostMcuConfigBuilder::new(true);
+        assert!(matches!(builder.add_analog_in("zero_samples", "PA0", 0, 1, 0, 1, 2, 0, 10, 1), Err(McuObjectConfigError::InvalidAdcSampleCount)));
+        assert!(matches!(builder.add_analog_in("bad_report", "PA0", 0, 1, 1, 1, 49, 0, 10, 1), Err(McuObjectConfigError::InvalidAdcReportSize { .. })));
+        assert!(matches!(builder.add_analog_in("bad_range", "PA0", 0, 1, 1, 1, 2, 11, 10, 1), Err(McuObjectConfigError::InvalidAdcRange { .. })));
         assert_eq!(builder.oid_count(), 0);
         assert!(builder.config_commands().is_empty());
         assert!(builder.init_commands().is_empty());
