@@ -711,10 +711,25 @@ impl McuRegistry {
     /// The command is encoded against this session's own identify dictionary.
     fn queue_dictionary_command(
         &self, name: &str, queue_id: u64, command_name: &str,
-        params: BTreeMap<String, Value>, min_clock: u64,
+        params: BTreeMap<String, Value>, clock32: Option<u32>,
     ) -> Result<(), McuRegistryError> {
         let name = normalize_mcu_name(name.to_owned())?;
         let result = self.with_session(&name, |session| {
+            let min_clock = match clock32 {
+                None => 0,
+                Some(clock) => {
+                    if !session.is_clock_calibrated() {
+                        return Err(McuRegistryError::ClockNotCalibrated {
+                            name: name.clone(),
+                        });
+                    }
+                    session.clock_sync()
+                        .ok_or_else(|| McuRegistryError::ClockNotCalibrated {
+                            name: name.clone(),
+                        })?
+                        .clock32_to_clock64(clock)
+                }
+            };
             let dictionary = session.identify_dictionary().ok_or_else(||
                 McuRegistryError::DictionaryNotInstalled { name: name.clone() }
             )?;
@@ -731,7 +746,7 @@ impl McuRegistry {
         let mut params = BTreeMap::new();
         params.insert("oid".into(), Value::from(oid));
         params.insert("value".into(), Value::from(u8::from(value)));
-        self.queue_dictionary_command(name, queue_id, "update_digital_out", params, 0)
+        self.queue_dictionary_command(name, queue_id, "update_digital_out", params, None)
     }
 
     /// Schedule one software-PWM pulse at an extended MCU clock.
@@ -740,7 +755,7 @@ impl McuRegistry {
         params.insert("oid".into(), Value::from(oid));
         params.insert("clock".into(), Value::from(clock));
         params.insert("on_ticks".into(), Value::from(on_ticks));
-        self.queue_dictionary_command(name, queue_id, "queue_digital_out", params, u64::from(clock))
+        self.queue_dictionary_command(name, queue_id, "queue_digital_out", params, Some(clock))
     }
 
     /// Schedule one hardware-PWM value at an extended MCU clock.
@@ -750,7 +765,7 @@ impl McuRegistry {
         params.insert("oid".into(), Value::from(oid));
         params.insert("clock".into(), Value::from(clock));
         params.insert("value".into(), Value::from(value));
-        self.queue_dictionary_command(name, queue_id, "queue_pwm_out", params, u64::from(clock))
+        self.queue_dictionary_command(name, queue_id, "queue_pwm_out", params, Some(clock))
     }
 
     /// Poll every registered MCU once, preserving each session's event order.
