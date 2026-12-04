@@ -192,6 +192,9 @@ pub struct KlippyApiDispatcher {
     methods: std::sync::RwLock<std::collections::HashMap<String, KlippyApiMethod>>,
     gcode_output: tokio::sync::broadcast::Sender<String>,
     status_printer: std::sync::RwLock<Option<std::sync::Arc<crate::Printer>>>,
+    remote_clients: std::sync::RwLock<std::collections::HashMap<u64, tokio::sync::mpsc::UnboundedSender<Value>>>,
+    remote_methods: std::sync::RwLock<std::collections::HashMap<String, std::collections::HashMap<u64, Map<String, Value>>>>,
+    next_remote_connection_id: std::sync::atomic::AtomicU64,
 }
 
 impl Default for KlippyApiDispatcher {
@@ -207,6 +210,9 @@ impl KlippyApiDispatcher {
             methods: std::sync::RwLock::new(std::collections::HashMap::new()),
             gcode_output,
             status_printer: std::sync::RwLock::new(None),
+            remote_clients: std::sync::RwLock::new(std::collections::HashMap::new()),
+            remote_methods: std::sync::RwLock::new(std::collections::HashMap::new()),
+            next_remote_connection_id: std::sync::atomic::AtomicU64::new(1),
         };
         // Output subscription is connection-local in the async transport.
         // Validate the optional response template here; the stream adapter
@@ -220,6 +226,70 @@ impl KlippyApiDispatcher {
 
     fn subscribe_gcode_output(&self) -> tokio::sync::broadcast::Receiver<String> {
         self.gcode_output.subscribe()
+    }
+
+    fn attach_remote_connection(&self) -> (u64, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+        let id = self.next_remote_connection_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        self.remote_clients.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, sender);
+        (id, receiver)
+    }
+
+    fn detach_remote_connection(&self, connection_id: u64) {
+        self.remote_clients.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&connection_id);
+        let mut methods = self.remote_methods.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        methods.retain(|_, clients| {
+            clients.remove(&connection_id);
+            !clients.is_empty()
+        });
+    }
+
+    fn register_remote_method_for_connection(
+        &self,
+        connection_id: u64,
+        params: &Value,
+    ) -> Result<(), KlippyApiRpcError> {
+        let params = params.as_object().ok_or_else(|| {
+            KlippyApiRpcError::invalid_request("register_remote_method params must be an object")
+        })?;
+        let method = params.get("remote_method").and_then(Value::as_str)
+            .filter(|method| !method.is_empty())
+            .ok_or_else(|| KlippyApiRpcError::invalid_request("Missing Argument [remote_method]"))?;
+        let template = params.get("response_template").and_then(Value::as_object)
+            .ok_or_else(|| KlippyApiRpcError::invalid_request("Missing or invalid Argument [response_template]"))?
+            .clone();
+        if !self.remote_clients.read().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&connection_id) {
+            return Err(KlippyApiRpcError::internal("Remote API connection is no longer active"));
+        }
+        self.remote_methods.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(method.to_owned()).or_default().insert(connection_id, template);
+        Ok(())
+    }
+
+    pub fn call_remote_method(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<(), KlippyApiRpcError> {
+        let params = params.as_object().ok_or_else(|| {
+            KlippyApiRpcError::invalid_request("remote method parameters must be an object")
+        })?;
+        let mut methods = self.remote_methods.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let clients = methods.get_mut(method).ok_or_else(|| {
+            KlippyApiRpcError::internal(format!("Remote method '{method}' not registered"))
+        })?;
+        let senders = self.remote_clients.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        clients.retain(|connection_id, template| {
+            let Some(sender) = senders.get(connection_id) else { return false; };
+            let mut notification = template.clone();
+            notification.insert("params".to_owned(), Value::Object(params.clone()));
+            sender.send(Value::Object(notification)).is_ok()
+        });
+        if clients.is_empty() {
+            methods.remove(method);
+            return Err(KlippyApiRpcError::internal(format!("No active connections for method '{method}'")));
+        }
+        Ok(())
     }
 
     /// Register Klippy's `objects/list` endpoint from the printer status registry.
@@ -1464,6 +1534,17 @@ mod tests {
 }
 
 
+struct RemoteConnectionGuard<'a> {
+    dispatcher: &'a KlippyApiDispatcher,
+    connection_id: u64,
+}
+
+impl Drop for RemoteConnectionGuard<'_> {
+    fn drop(&mut self) {
+        self.dispatcher.detach_remote_connection(self.connection_id);
+    }
+}
+
 /// Serve Klippy API requests on any Tokio asynchronous byte stream.
 ///
 /// The same handler can be used with Tokio TCP streams, Unix streams, Windows
@@ -1482,6 +1563,8 @@ where
     let mut codec = KlippyApiCodec::default();
     let mut chunk = [0u8; 8192];
     let mut output = dispatcher.subscribe_gcode_output();
+    let (remote_connection_id, mut remote_notifications) = dispatcher.attach_remote_connection();
+    let _remote_connection_guard = RemoteConnectionGuard { dispatcher, connection_id: remote_connection_id };
     let mut output_template: Option<Map<String, Value>> = None;
     let printer = dispatcher.status_printer.read()
         .unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -1517,7 +1600,18 @@ where
                         Some(message.get("params").cloned().unwrap_or_else(|| Value::Object(Map::new())))
                     } else { None };
 
-                    let response = dispatcher.dispatch_value(message);
+                    let remote_registration_params = if method == Some("register_remote_method") {
+                        Some(message.get("params").cloned().unwrap_or_else(|| Value::Object(Map::new())))
+                    } else { None };
+                    let response = if let Some(params) = remote_registration_params {
+                        let id = message.get("id").cloned();
+                        match dispatcher.register_remote_method_for_connection(remote_connection_id, &params) {
+                            Ok(()) => id.filter(|id| !id.is_null()).map(|id| serde_json::json!({"id":id,"result":{}})),
+                            Err(error) => id.filter(|id| !id.is_null()).map(|id| rpc_error_response(id, error)),
+                        }
+                    } else {
+                        dispatcher.dispatch_value(message)
+                    };
                     if let Some(response) = response {
                         let accepted = response.get("error").is_none();
                         let encoded = KlippyApiCodec::encode(&response)?;
@@ -1631,6 +1725,13 @@ where
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => status_updates = None,
+                }
+            }
+            remote = remote_notifications.recv() => {
+                if let Some(notification) = remote {
+                    let encoded = KlippyApiCodec::encode(&notification)?;
+                    writer.write_all(&encoded).await?;
+                    writer.flush().await?;
                 }
             }
             event = output.recv(), if output_template.is_some() => {
