@@ -1623,7 +1623,9 @@ mod tests {
         let before_ready = dispatcher.dispatch_value(request.clone()).unwrap();
         assert_eq!(before_ready["result"], json!({
             "BASE_TEST": "Base command test",
+            "G1": "Move",
             "FIRMWARE_RESTART": "Restart firmware, host, and reload config",
+            "HELP": "Report the list of available extended G-Code commands",
             "RESTART": "Reload config file and restart host software",
             "STATUS": "Report the printer status"
         }));
@@ -1634,6 +1636,7 @@ mod tests {
             "G1": "Move",
             "BASE_TEST": "Base command test",
             "FIRMWARE_RESTART": "Restart firmware, host, and reload config",
+            "HELP": "Report the list of available extended G-Code commands",
             "RESTART": "Reload config file and restart host software",
             "STATUS": "Report the printer status"
         }));
