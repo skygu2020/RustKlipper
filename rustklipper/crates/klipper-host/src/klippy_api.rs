@@ -12,6 +12,8 @@ pub const MESSAGE_TERMINATOR: u8 = 0x03;
 pub const DEFAULT_MAX_MESSAGE_SIZE: usize = 20 * 1024 * 1024;
 /// Number of recent API frames retained per active async client connection.
 pub const DEFAULT_REQUEST_LOG_SIZE: usize = 32;
+/// Maximum retained size of one diagnostic request entry.
+pub const DEFAULT_REQUEST_LOG_ENTRY_SIZE: usize = 4096;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum KlippyApiCodecError {
@@ -306,10 +308,16 @@ impl KlippyApiDispatcher {
     }
 
     /// Append a request diagnostic entry to the bounded log for one connection.
-    fn record_connection_request(&self, connection_id: u64, entry: String) {
+    fn record_connection_request(&self, connection_id: u64, mut entry: String) {
+        if entry.len() > DEFAULT_REQUEST_LOG_ENTRY_SIZE {
+            let mut end = DEFAULT_REQUEST_LOG_ENTRY_SIZE;
+            while !entry.is_char_boundary(end) { end -= 1; }
+            entry.truncate(end);
+            entry.push_str("…<truncated>");
+        }
         let mut logs = self.request_logs.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let log = logs.entry(connection_id).or_default();
-        if log.len() == DEFAULT_REQUEST_LOG_SIZE {
+        if log.len() >= DEFAULT_REQUEST_LOG_SIZE {
             log.pop_front();
         }
         log.push_back(entry);
@@ -1739,6 +1747,10 @@ mod tests {
         assert_eq!(logs[&first][0], "request-3");
         assert_eq!(logs[&first].last().unwrap(), "request-34");
         assert_eq!(logs[&second], vec!["other-client"]);
+        dispatcher.record_connection_request(second, "x".repeat(DEFAULT_REQUEST_LOG_ENTRY_SIZE + 100));
+        let bounded = dispatcher.connected_request_logs();
+        assert!(bounded[&second][1].len() <= DEFAULT_REQUEST_LOG_ENTRY_SIZE + "…<truncated>".len());
+        assert!(bounded[&second][1].ends_with("…<truncated>"));
     }
 
     #[test]
