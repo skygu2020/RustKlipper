@@ -2355,8 +2355,30 @@ impl Printer {
         &self.mcus
     }
 
+    /// Remove one MCU session and immediately discard any startup waiters
+    /// owned by that session. Prefer this over mutating the registry directly
+    /// when the registry is accessed through Printer.
+    pub fn remove_mcu_session(
+        &self,
+        name: &str,
+    ) -> Option<std::sync::Arc<parking_lot::Mutex<klipper_transport::ReliableSerialSession>>> {
+        let normalized = name.trim();
+        if normalized.is_empty() {
+            return None;
+        }
+        let removed = self.mcus.remove_session(normalized);
+        if removed.is_some() {
+            self.clear_mcu_startup_for(normalized);
+        }
+        removed
+    }
+
     pub fn poll_mcus(&self) -> McuPollBatch {
-        self.mcus.poll_all()
+        let batch = self.mcus.poll_all();
+        for error in batch.errors.iter().filter(|error| error.disconnected) {
+            self.clear_mcu_startup_for(&error.mcu);
+        }
+        batch
     }
 
     pub fn reactor(&self) -> &Reactor {
@@ -2662,6 +2684,32 @@ mod tests {
         assert!(printer.mcu_identify_startups.lock().unwrap().is_empty());
         assert!(printer.mcu_clock_startups.lock().unwrap().is_empty());
         assert!(printer.mcu_config_startups.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn clearing_one_mcu_startup_does_not_remove_other_mcu_waiters() {
+        let printer = Printer::new();
+        let router = klipper_transport::ResponseRouter::new();
+        let mcu_a_waiter = router.register("uptime", None);
+        let mcu_b_waiter = router.register("uptime", None);
+        printer.mcu_clock_startups.lock().unwrap().insert(
+            "mcu-a".to_owned(),
+            PendingMcuClockStartup { queue_id: 1, kind: McuClockWaitKind::Uptime, waiter: mcu_a_waiter },
+        );
+        printer.mcu_clock_startups.lock().unwrap().insert(
+            "mcu-b".to_owned(),
+            PendingMcuClockStartup { queue_id: 2, kind: McuClockWaitKind::Uptime, waiter: mcu_b_waiter },
+        );
+        printer.mcu_identify_startups.lock().unwrap().insert(
+            "mcu-a".to_owned(),
+            McuStartupQueueConfig { uptime_queue_id: 1, periodic_clock_queue_id: 3 },
+        );
+
+        printer.clear_mcu_startup_for("mcu-a");
+
+        assert!(!printer.mcu_clock_startups.lock().unwrap().contains_key("mcu-a"));
+        assert!(printer.mcu_clock_startups.lock().unwrap().contains_key("mcu-b"));
+        assert!(!printer.mcu_identify_startups.lock().unwrap().contains_key("mcu-a"));
     }
 
     #[test]
