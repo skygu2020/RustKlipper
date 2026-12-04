@@ -1241,7 +1241,7 @@ mod tests {
     }
 
     #[test]
-    fn unregister_preserves_mux_values_for_later_registration() {
+    fn unregister_preserves_mux_registry_without_restoring_its_handler() {
         let mut dispatcher = GCodeDispatcher::new();
         dispatcher
             .register_mux_command("SET_MODE", "MODE", Some("quiet"), Some("Select mode"), |_| {
@@ -1252,17 +1252,17 @@ mod tests {
         assert!(dispatcher.unregister_command("SET_MODE"));
         assert!(!dispatcher.process_line("SET_MODE MODE=quiet", true).unwrap().handler_found);
 
+        // Klipper sees the existing mux registry and adds the new value
+        // without re-registering the removed command handler.
         dispatcher
             .register_mux_command("SET_MODE", "MODE", Some("fast"), None, |_| {
                 Ok(vec![DispatchEvent::Info("fast".to_owned())])
             })
             .unwrap();
-        dispatcher.set_ready();
-
-        let quiet = dispatcher.process_line("SET_MODE MODE=quiet", true).unwrap();
-        let fast = dispatcher.process_line("SET_MODE MODE=fast", true).unwrap();
-        assert_eq!(quiet.events[0], DispatchEvent::Info("quiet".to_owned()));
-        assert_eq!(fast.events[0], DispatchEvent::Info("fast".to_owned()));
+        assert!(dispatcher
+            .register_mux_command("SET_MODE", "MODE", Some("quiet"), None, |_| Ok(Vec::new()))
+            .is_err());
+        assert!(!dispatcher.process_line("SET_MODE MODE=fast", true).unwrap().handler_found);
         assert_eq!(dispatcher.command_help().get("SET_MODE").map(String::as_str), Some("Select mode"));
     }
 
