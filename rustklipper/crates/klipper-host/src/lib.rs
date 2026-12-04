@@ -2770,6 +2770,56 @@ mod tests {
     }
 
     #[test]
+    fn unloading_component_removes_only_its_shared_mcu_config_contributions() {
+        let printer = Printer::new();
+        printer.install_config(
+            ConfigDocument::parse(
+                "[heater_component]\\n\\n[fan_component]\\n",
+            )
+            .unwrap(),
+        );
+        let mut registry = ComponentRegistry::new();
+        registry.register("heater_component", |printer, _| {
+            printer.with_mcu_config_builder("mcu", |builder| {
+                assert_eq!(builder.allocate_oid("heater").unwrap(), 0);
+                builder.add_config_command("config_heater oid=0");
+                builder.add_restart_command("restart_heater oid=0");
+            });
+            Ok(())
+        }).unwrap();
+        registry.register("fan_component", |printer, _| {
+            printer.with_mcu_config_builder("mcu", |builder| {
+                assert_eq!(builder.allocate_oid("fan").unwrap(), 1);
+                builder.add_config_command("config_fan oid=1");
+                builder.add_init_command("init_fan oid=1");
+            });
+            Ok(())
+        }).unwrap();
+
+        printer.load_components(&registry).unwrap();
+        assert!(printer.unload_component("heater_component"));
+
+        let builder = printer.mcu_config_builder_snapshot("mcu").unwrap();
+        assert_eq!(builder.oid("heater"), None);
+        assert_eq!(builder.oid("fan"), Some(1));
+        assert_eq!(builder.oid_count(), 2);
+        assert_eq!(builder.config_commands(), &["config_fan oid=1".to_owned()]);
+        assert!(builder.restart_commands().is_empty());
+        assert_eq!(builder.init_commands(), &["init_fan oid=1".to_owned()]);
+
+        // Reloading the removed component reuses its released OID without
+        // changing the still-loaded fan's firmware identifier.
+        registry.load_component(&printer, "heater_component").unwrap();
+        let builder = printer.mcu_config_builder_snapshot("mcu").unwrap();
+        assert_eq!(builder.oid("heater"), Some(0));
+        assert_eq!(builder.oid("fan"), Some(1));
+        assert_eq!(builder.config_commands(), &[
+            "config_fan oid=1".to_owned(),
+            "config_heater oid=0".to_owned(),
+        ]);
+    }
+
+    #[test]
     fn installing_new_config_clears_component_mcu_config_contributions() {
         let printer = Printer::new();
         printer.with_mcu_config_builder("mcu", |builder| {
