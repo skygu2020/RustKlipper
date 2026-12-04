@@ -238,6 +238,20 @@ impl GCodeDispatcher {
         removed
     }
 
+    /// Remove a command and all persistent registration metadata.
+    ///
+    /// Unlike unregister_command(), this also removes mux values and help
+    /// metadata. Component unload/rollback uses this when the owning component
+    /// is being discarded and may later be loaded again from configuration.
+    pub fn remove_command(&mut self, command: &str) -> bool {
+        let name = command.trim();
+        let mut removed = self.ready_handlers.remove(name).is_some();
+        removed |= self.base_handlers.remove(name).is_some();
+        removed |= self.gcode_help.remove(name).is_some();
+        removed |= self.mux_commands.remove(name).is_some();
+        removed
+    }
+
     /// Return help for every registered command, independent of readiness.
     ///
     /// This mirrors Klipper's get_command_help(), which exposes the persistent
@@ -685,6 +699,29 @@ mod tests {
             .process_line("SET_HEATER HEATER=hotend", true)
             .unwrap()
             .handler_found);
+    }
+
+    #[test]
+    fn remove_command_clears_mux_metadata_and_allows_clean_reregistration() {
+        let mut dispatcher = GCodeDispatcher::new();
+        dispatcher
+            .register_mux_command("SET_MODE", "MODE", Some("quiet"), None, |_| {
+                Ok(vec![DispatchEvent::Info("old".to_owned())])
+            })
+            .unwrap();
+        dispatcher.set_ready();
+        assert!(dispatcher.remove_command("SET_MODE"));
+        assert!(!dispatcher.process_line("SET_MODE MODE=quiet", true).unwrap().handler_found);
+
+        dispatcher
+            .register_mux_command("SET_MODE", "MODE", Some("quiet"), None, |_| {
+                Ok(vec![DispatchEvent::Info("new".to_owned())])
+            })
+            .unwrap();
+        let outcome = dispatcher.process_line("SET_MODE MODE=quiet", true).unwrap();
+        assert!(outcome.handler_found);
+        assert!(outcome.events.contains(&DispatchEvent::Info("new".to_owned())));
+        assert!(!outcome.events.contains(&DispatchEvent::Info("old".to_owned())));
     }
 
     #[test]
