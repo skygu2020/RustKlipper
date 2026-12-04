@@ -1268,7 +1268,10 @@ mod tests {
         let objects = dispatcher.dispatch_value(json!({
             "id": 2, "method": "objects/list", "params": {}
         })).unwrap();
-        assert_eq!(objects["result"]["objects"], json!(["toolhead"]));
+        assert_eq!(
+            objects["result"]["objects"],
+            json!(["gcode", "toolhead"])
+        );
 
         let status = dispatcher.dispatch_value(json!({
             "id": 3, "method": "objects/query",
