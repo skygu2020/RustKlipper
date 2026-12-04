@@ -1862,7 +1862,7 @@ impl Printer {
     ///
     /// Unlike `gcode_help()`, this excludes registered commands that are not
     /// active until the printer becomes Ready.
-    pub fn gcode_status_commands(&self) -> HashMap<String, Option<String>> {
+    pub fn gcode_status_commands(&self) -> HashMap<String, HashMap<String, String>> {
         self.gcode_dispatcher().status_commands()
     }
 
@@ -3622,14 +3622,14 @@ mod tests {
             .unwrap();
 
         let before_ready = printer.gcode_status_commands();
-        assert_eq!(before_ready.get("BASE_STATUS"), Some(&Some("Base status".to_owned())));
-        assert_eq!(before_ready.get("NO_STATUS_HELP"), Some(&None));
+        assert_eq!(before_ready.get("BASE_STATUS").and_then(|fields| fields.get("help")).map(String::as_str), Some("Base status"));
+        assert_eq!(before_ready.get("NO_STATUS_HELP"), Some(&HashMap::new()));
         assert!(!before_ready.contains_key("READY_STATUS"));
 
         printer.set_ready();
         let ready = printer.gcode_status_commands();
         assert!(ready.contains_key("READY_STATUS"));
-        assert_eq!(ready.get("READY_STATUS"), Some(&Some("Ready status".to_owned())));
+        assert_eq!(ready.get("READY_STATUS").and_then(|fields| fields.get("help")).map(String::as_str), Some("Ready status"));
     }
 
     #[test]
