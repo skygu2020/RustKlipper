@@ -436,7 +436,7 @@ mod tests {
             while manager.client_count() == 0 { tokio::task::yield_now().await; }
         }).await.unwrap();
 
-        for sequence in 0..(NOTIFICATION_CAPACITY + 1) {
+        for sequence in 0..(crate::websocket::NOTIFICATION_CAPACITY + 1) {
             manager.notify_all("status_update", vec![json!({"sequence": sequence})]);
         }
 
