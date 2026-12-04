@@ -252,7 +252,7 @@ impl HeaterController {
             }
             None => temperature,
         };
-
+        self.smoothed_temp = Some(smoothed);
 
         let power = if self.target_temp <= 0.0 {
             0.0
