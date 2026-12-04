@@ -153,6 +153,21 @@ async fn handle_request(
         );
     }
 
+    // Reject oversized declared bodies before polling the incoming stream.
+    // Chunked or otherwise length-unknown bodies are still bounded below.
+    let declared_length = request
+        .headers()
+        .get(hyper::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    if declared_length.is_some_and(|length| length > MAX_JSON_RPC_BODY_BYTES as u64) {
+        return response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "application/json",
+            Bytes::from_static(br#"{\"error\":\"Request body too large\"}"#),
+        );
+    }
+
     // Enforce the body limit while streaming. Collecting first and checking
     // afterwards would still allow an untrusted peer to force an unbounded
     // allocation before the request is rejected.
@@ -349,6 +364,24 @@ mod tests {
         let body = response.split("\r\n\r\n").nth(1).unwrap();
         let value: Value = serde_json::from_str(body).unwrap();
         assert_eq!(value["error"]["code"], json!(-32700));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_declared_json_rpc_body_before_reading_payload() {
+        let (address, task) = start_test_server().await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "POST /server/jsonrpc HTTP/1.1\\r\\nHost: localhost\\r\\nContent-Type: application/json\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n",
+            MAX_JSON_RPC_BODY_BYTES + 1,
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(1), stream.read_to_end(&mut response))
+            .await
+            .expect("server should reject from headers without waiting for the body")
+            .unwrap();
+        assert!(String::from_utf8(response).unwrap().starts_with("HTTP/1.1 413"));
         task.abort();
     }
 
