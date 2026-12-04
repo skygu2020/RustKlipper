@@ -313,6 +313,16 @@ impl HeaterController {
         self.status().to_json()
     }
 
+    /// Publish this controller's current status through the Printer status
+    /// registry. The named status object must have been registered first.
+    pub fn publish_status(
+        &self,
+        printer: &crate::Printer,
+        object_name: &str,
+    ) -> Result<(), crate::PrinterError> {
+        printer.update_status_object(object_name, self.status_fields())
+    }
+
     /// Set a target in the configured safety range. Zero is the off command
     /// and is always accepted, including when min_temp is positive.
     pub fn set_target(&mut self, target: f64) -> Result<f64, HeaterError> {
