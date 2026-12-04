@@ -3,6 +3,8 @@
 //! Components allocate OIDs and append the exact Klipper command lines they
 //! require. The builder preserves declaration order; pin aliases/reservations
 //! are resolved before command encoding and config CRC calculation.
+use std::collections::BTreeMap;
+
 use klipper_protocol::IdentifyDictionary;
 use klipper_transport::{ConfigError, McuConfigPlan, OidAllocator, PinResolver, PinResolverError};
 
