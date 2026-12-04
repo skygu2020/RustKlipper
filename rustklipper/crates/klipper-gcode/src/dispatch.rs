@@ -135,7 +135,7 @@ impl GCodeDispatcher {
                 line: format!("invalid command registration name '{name}'"),
             });
         }
-        if matches!(name, "M110" | "M112" | "M115" | "RESTART" | "FIRMWARE_RESTART") || self.ready_handlers.contains_key(name) {
+        if matches!(name, "M110" | "M112" | "M115" | "RESTART" | "FIRMWARE_RESTART" | "ECHO" | "STATUS" | "HELP") || self.ready_handlers.contains_key(name) {
             return Err(GCodeError::MalformedCommand {
                 line: format!("gcode command {name} already registered"),
             });
@@ -225,7 +225,7 @@ impl GCodeDispatcher {
     pub fn registered_commands(&self) -> Vec<String> {
         let mut commands: Vec<_> = self.active_handlers().keys().cloned().collect();
         // These built-in commands remain visible regardless of printer readiness.
-        commands.extend(["M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned(), "FIRMWARE_RESTART".to_owned()]);
+        commands.extend(["M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "RESTART".to_owned(), "FIRMWARE_RESTART".to_owned(), "ECHO".to_owned(), "STATUS".to_owned(), "HELP".to_owned()]);
         commands.sort();
         commands
     }
@@ -343,6 +343,34 @@ impl GCodeDispatcher {
                     } else {
                         events.push(DispatchEvent::Info(message));
                     }
+                    handler_found = true;
+                }
+                "ECHO" => {
+                    events.push(DispatchEvent::Info(command.commandline().to_owned()));
+                    handler_found = true;
+                }
+                "STATUS" => {
+                    if self.ready {
+                        events.push(DispatchEvent::Info("Klipper state: Ready".to_owned()));
+                    } else {
+                        events.push(DispatchEvent::Error(format!(
+                            "{}\\nKlipper state: Not ready", self.state_message
+                        )));
+                    }
+                    handler_found = true;
+                }
+                "HELP" => {
+                    let mut lines = Vec::new();
+                    if !self.ready {
+                        lines.push("Printer is not ready - not all commands available.".to_owned());
+                    }
+                    lines.push("Available extended commands:".to_owned());
+                    let mut help = self.command_help().into_iter().collect::<Vec<_>>();
+                    help.sort_by(|left, right| left.0.cmp(&right.0));
+                    for (name, description) in help {
+                        lines.push(format!("{name:<10}: {description}"));
+                    }
+                    events.push(DispatchEvent::Info(lines.join("\\n")));
                     handler_found = true;
                 }
                 _ if !self.ready => {
