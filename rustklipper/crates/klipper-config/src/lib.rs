@@ -435,7 +435,6 @@ impl ConfigDocument {
             if group.is_empty() { continue; }
             let mut values = Vec::new();
             for item in group.split(separators.1).map(str::trim) {
-                if item.is_empty() { continue; }
                 values.push(parser(item).map_err(|_| ConfigValueError::Invalid {
                     section: section.to_owned(), option: option.to_owned(),
                     value: item.to_owned(), expected: "nested list element",
@@ -2636,6 +2635,12 @@ mod tests {
         assert!(config.get_section("missing").is_none());
         assert!(matches!(config.get_i64_lists("stepper_x", "values", (';', ','), Some(3)),
             Err(ConfigValueError::ElementCount { expected: 3, actual: 2, .. })));
+        let invalid = ConfigDocument::parse("[probe]\nvalues = 1,,2\n").unwrap();
+        assert!(matches!(invalid.get_i64_lists("probe", "values", (';', ','), None),
+            Err(ConfigValueError::Invalid { .. })));
+        let empty_groups = ConfigDocument::parse("[probe]\nvalues = 1, 2;; 3, 4\n").unwrap();
+        assert_eq!(empty_groups.get_i64_lists("probe", "values", (';', ','), Some(2)).unwrap(),
+            vec![vec![1, 2], vec![3, 4]]);
     }
 
     #[test]
