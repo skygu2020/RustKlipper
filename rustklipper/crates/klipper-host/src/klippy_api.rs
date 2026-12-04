@@ -686,7 +686,12 @@ impl KlippyApiDispatcher {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&request.method).cloned();
         let result = match handler {
-            Some(handler) => handler(request.params),
+            Some(handler) => std::panic::catch_unwind(
+                std::panic::AssertUnwindSafe(|| handler(request.params)),
+            )
+            .unwrap_or_else(|_| {
+                Err(KlippyApiRpcError::internal("API method handler panicked"))
+            }),
             None => Err(KlippyApiRpcError::method_not_found(&request.method)),
         };
         if notification { return None; }
@@ -946,6 +951,35 @@ mod tests {
         let frames = codec.push_recovering(b"678\x03{}\x03");
         assert_eq!(frames, vec![Ok(json!({}))]);
         assert!(codec.is_empty());
+    }
+
+    #[test]
+    fn panicking_api_handlers_are_isolated_from_requests_and_notifications() {
+        let dispatcher = KlippyApiDispatcher::new();
+        dispatcher.register("panic", |_| -> Result<Value, KlippyApiRpcError> {
+            panic!("simulated API handler panic");
+        }).unwrap();
+        dispatcher.register("healthy", |_| Ok(json!({"ready": true}))).unwrap();
+
+        let response = dispatcher.dispatch_value(json!({
+            "id": 31,
+            "method": "panic"
+        })).unwrap();
+        assert_eq!(response["id"], 31);
+        assert_eq!(response["error"]["code"], -32000);
+        assert_eq!(response["error"]["message"], "API method handler panicked");
+
+        // A notification still has no response, even when its handler panics.
+        assert!(dispatcher.dispatch_value(json!({
+            "method": "panic"
+        })).is_none());
+
+        // The same dispatcher remains usable after both panics.
+        let healthy = dispatcher.dispatch_value(json!({
+            "id": 32,
+            "method": "healthy"
+        })).unwrap();
+        assert_eq!(healthy["result"]["ready"], true);
     }
 
     #[test]
