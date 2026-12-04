@@ -47,6 +47,11 @@ impl HostMcuConfigBuilder {
         self.oids.get(name)
     }
 
+    /// Release a named OID owned by a component being unloaded.
+    pub fn release_oid(&mut self, name: &str) -> bool {
+        self.oids.release_named(name)
+    }
+
     pub fn oid_count(&self) -> u8 {
         self.oids.count()
     }
@@ -127,6 +132,17 @@ mod tests {
             },
             "responses": {}
         }"#).unwrap()
+    }
+
+    #[test]
+    fn builder_can_release_and_reallocate_component_oid() {
+        let mut builder = HostMcuConfigBuilder::new(true);
+        assert_eq!(builder.allocate_oid("heater").unwrap(), 0);
+        assert_eq!(builder.allocate_oid("fan").unwrap(), 1);
+        assert!(builder.release_oid("heater"));
+        assert_eq!(builder.allocate_oid("heater").unwrap(), 0);
+        assert_eq!(builder.oid("fan"), Some(1));
+        assert_eq!(builder.oid_count(), 2);
     }
 
     #[test]
