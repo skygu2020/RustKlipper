@@ -865,7 +865,9 @@ mod tests {
     #[test]
     fn verify_heater_waits_for_interval_and_accumulates_failed_heating() {
         let mut verify = VerifyHeater::new(VerifyHeaterConfig {
-            max_error: 120.0, check_gain_time: 10.0, heating_gain: 2.0, hysteresis: 5.0,
+            // Allow two failed intervals (80 degrees each), then trip on the
+            // third. The configured threshold is exceeded at 240, not 160.
+            max_error: 200.0, check_gain_time: 10.0, heating_gain: 2.0, hysteresis: 5.0,
         }).unwrap();
         assert!(!verify.check(0.0, 100.0, 20.0).unwrap());
         assert!(!verify.check(5.0, 100.0, 20.0).unwrap());
