@@ -2494,7 +2494,9 @@ mod tests {
         assert!(!section.get_bool_with_default("missing_enabled", Some(false)).unwrap());
         assert_eq!(section.get_list_with_default("labels", None, ',', Some(2)).unwrap(), vec!["a", "b"]);
         assert_eq!(section.get_i64_list_with_default("missing_values", Some(vec![1]), ',', Some(5)).unwrap(), vec![1]);
+        assert_eq!(section.get_f64_list_with_default("missing_weights", Some(vec![f64::NAN]), ',', Some(9)).unwrap()[0].is_nan(), true);
         assert_eq!(section.get_i64_choice("mode", &[(1, "one"), (2, "two")], None).unwrap(), "two");
+        assert_eq!(section.get_i64_choice("missing_mode", &[(1, "one"), (2, "two")], Some(1)).unwrap(), "one");
         assert!(tracker.unused_options(&config).is_empty());
     }
 
