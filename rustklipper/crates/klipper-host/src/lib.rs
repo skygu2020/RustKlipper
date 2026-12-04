@@ -102,7 +102,23 @@ pub struct McuConfigReady {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McuStartupError {
     pub mcu: String,
+    pub kind: McuStartupFailureKind,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McuStartupFailureKind {
+    ResponseTimeout,
+    ResponseChannelDisconnected,
+    SessionUnavailable,
+    ProtocolConfiguration,
+    Startup,
+}
+
+impl McuStartupError {
+    fn new(mcu: String, kind: McuStartupFailureKind, message: impl Into<String>) -> Self {
+        Self { mcu, kind, message: message.into() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2186,10 +2202,11 @@ impl Printer {
                 Ok(Some(response)) => response,
                 Ok(None) => {
                     if std::time::Instant::now() >= current.deadline {
-                        errors.push(McuStartupError {
-                            mcu: name,
-                            message: format!("config {:?} response timed out after {:?}", current.kind, MCU_STARTUP_RESPONSE_TIMEOUT),
-                        });
+                        errors.push(McuStartupError::new(
+                            name,
+                            McuStartupFailureKind::ResponseTimeout,
+                            format!("config {:?} response timed out after {:?}", current.kind, MCU_STARTUP_RESPONSE_TIMEOUT),
+                        ));
                         continue;
                     }
                     self.mcu_config_startups.lock()
@@ -2198,10 +2215,11 @@ impl Printer {
                     continue;
                 }
                 Err(error) => {
-                    errors.push(McuStartupError {
-                        mcu: name,
-                        message: format!("config response waiter failed: {error:?}"),
-                    });
+                    errors.push(McuStartupError::new(
+                        name,
+                        McuStartupFailureKind::ResponseChannelDisconnected,
+                        format!("config response waiter failed: {error:?}"),
+                    ));
                     continue;
                 }
             };
@@ -2224,12 +2242,13 @@ impl Printer {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .insert(name, current);
                         }
-                        Some(Err(error)) => errors.push(McuStartupError {
-                            mcu: name, message: error.to_string(),
-                        }),
-                        None => errors.push(McuStartupError {
-                            mcu: name.clone(), message: "MCU session disappeared during config handshake".to_owned(),
-                        }),
+                        Some(Err(error)) => errors.push(McuStartupError::new(
+                            name, McuStartupFailureKind::ProtocolConfiguration, error.to_string(),
+                        )),
+                        None => errors.push(McuStartupError::new(
+                            name, McuStartupFailureKind::SessionUnavailable,
+                            "MCU session disappeared during config handshake",
+                        )),
                     }
                 }
                 McuConfigWaitKind::Final => {
@@ -2240,12 +2259,13 @@ impl Printer {
                         Some(Ok(usable_move_count)) => configured.push(McuConfigReady {
                             mcu: name, usable_move_count,
                         }),
-                        Some(Err(error)) => errors.push(McuStartupError {
-                            mcu: name, message: error.to_string(),
-                        }),
-                        None => errors.push(McuStartupError {
-                            mcu: name, message: "MCU session disappeared during config handshake".to_owned(),
-                        }),
+                        Some(Err(error)) => errors.push(McuStartupError::new(
+                            name, McuStartupFailureKind::ProtocolConfiguration, error.to_string(),
+                        )),
+                        None => errors.push(McuStartupError::new(
+                            name, McuStartupFailureKind::SessionUnavailable,
+                            "MCU session disappeared during config handshake",
+                        )),
                     }
                 }
             }
@@ -2304,10 +2324,9 @@ impl Printer {
                 config.uptime_queue_id,
                 config.periodic_clock_queue_id,
             ) {
-                errors.push(McuStartupError {
-                    mcu: event.mcu.clone(),
-                    message: error.to_string(),
-                });
+                errors.push(McuStartupError::new(
+                    event.mcu.clone(), McuStartupFailureKind::Startup, error.to_string(),
+                ));
             }
         }
         errors
@@ -2332,10 +2351,11 @@ impl Printer {
                 Ok(Some(response)) => response,
                 Ok(None) => {
                     if std::time::Instant::now() >= current.deadline {
-                        errors.push(McuStartupError {
-                            mcu: name,
-                            message: format!("clock {:?} response timed out after {:?}", current.kind, MCU_STARTUP_RESPONSE_TIMEOUT),
-                        });
+                        errors.push(McuStartupError::new(
+                            name,
+                            McuStartupFailureKind::ResponseTimeout,
+                            format!("clock {:?} response timed out after {:?}", current.kind, MCU_STARTUP_RESPONSE_TIMEOUT),
+                        ));
                         continue;
                     }
                     self.mcu_clock_startups.lock()
@@ -2344,7 +2364,10 @@ impl Printer {
                     continue;
                 }
                 Err(error) => {
-                    errors.push(McuStartupError { mcu: name, message: format!("clock response waiter failed: {error:?}") });
+                    errors.push(McuStartupError::new(
+                        name, McuStartupFailureKind::ResponseChannelDisconnected,
+                        format!("clock response waiter failed: {error:?}"),
+                    ));
                     continue;
                 }
             };
@@ -2373,7 +2396,9 @@ impl Printer {
                         .insert(name, next);
                 }
                 Ok(None) => {}
-                Err(error) => errors.push(McuStartupError { mcu: name, message: error.to_string() }),
+                Err(error) => errors.push(McuStartupError::new(
+                    name, McuStartupFailureKind::Startup, error.to_string(),
+                )),
             }
         }
         errors
@@ -2721,6 +2746,36 @@ mod tests {
         let pending = printer.mcu_clock_startups.lock().unwrap();
         assert!(!pending.contains_key("mcu-expired"));
         assert!(pending.contains_key("mcu-active"));
+    }
+
+    #[test]
+    fn managed_config_startup_times_out_with_typed_failure_and_cleans_pending() {
+        let printer = Printer::new();
+        let router = klipper_transport::ResponseRouter::new();
+        let waiter = router.register("config", None);
+        let plan = klipper_transport::McuConfigPlan::new(
+            klipper_transport::IdentifyDictionary::default(),
+            klipper_transport::McuConfigBuilder::new(),
+        );
+        let handshake = klipper_transport::McuConfigHandshake::new(plan, 0);
+        printer.mcu_config_startups.lock().unwrap().insert(
+            "mcu-config-timeout".to_owned(),
+            PendingMcuConfigStartup {
+                queue_id: 7,
+                firmware_restart: false,
+                kind: McuConfigWaitKind::Initial,
+                deadline: std::time::Instant::now() - std::time::Duration::from_millis(1),
+                handshake,
+                waiter,
+            },
+        );
+
+        let (errors, configured) = printer.advance_mcu_config_startups();
+
+        assert!(configured.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].kind, McuStartupFailureKind::ResponseTimeout);
+        assert!(!printer.mcu_config_startups.lock().unwrap().contains_key("mcu-config-timeout"));
     }
 
     #[test]
