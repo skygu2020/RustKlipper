@@ -880,7 +880,7 @@ mod tests {
                 "params": []
             })).unwrap();
             assert_eq!(response["id"], id);
-            assert_eq!(response["error"]["error"], json!(-32600));
+            assert_eq!(response["error"]["error"], "WebRequestError");
         }
     }
 
@@ -894,7 +894,7 @@ mod tests {
                 "params": []
             })).unwrap();
             assert_eq!(response["id"], id);
-            assert_eq!(response["error"]["error"], json!(-32600));
+            assert_eq!(response["error"]["error"], "WebRequestError");
         }
     }
 
@@ -1110,7 +1110,7 @@ mod tests {
             "params": { "script": "FAIL\nAFTER" }
         })).unwrap();
 
-        assert_eq!(response["error"]["error"], json!(-32000));
+        assert_eq!(response["error"]["error"], "WebRequestError");
         assert_eq!(*calls.lock().unwrap(), Vec::<String>::new());
     }
 
@@ -1124,7 +1124,7 @@ mod tests {
                 "method": "gcode/script",
                 "params": params
             })).unwrap();
-            assert_eq!(response["error"]["error"], json!(-32600));
+            assert_eq!(response["error"]["error"], "WebRequestError");
         }
     }
 
@@ -1305,7 +1305,7 @@ mod tests {
             "method": "objects/query",
             "params": { "objects": { "toolhead": "position" } }
         })).unwrap();
-        assert_eq!(response["error"]["error"], json!(-32600));
+        assert_eq!(response["error"]["error"], "WebRequestError");
     }
 
     #[test]
@@ -1406,7 +1406,7 @@ mod tests {
             "method": "info",
             "params": { "client_info": "not-an-object" }
         })).unwrap();
-        assert_eq!(response["error"]["error"], -32600);
+        assert_eq!(response["error"]["error"], "WebRequestError");
         assert_eq!(
             response["error"]["message"],
             "info client_info parameter must be an object"
@@ -1437,7 +1437,7 @@ mod tests {
         let dispatcher = KlippyApiDispatcher::new();
         let response = dispatcher.dispatch_value(json!({"id":3,"method":"missing"})).unwrap();
         assert_eq!(response["id"], json!(3));
-        assert_eq!(response["error"]["error"], json!(-32601));
+        assert_eq!(response["error"]["message"], "webhooks: No registered callback for path 'missing'");
     }
 
     #[test]
@@ -1869,7 +1869,7 @@ mod async_stream_tests {
         let mut decoder = KlippyApiCodec::default();
         let messages = decoder.push(&bytes[..count]).unwrap();
         assert_eq!(messages[0]["id"], json!(7));
-        assert_eq!(messages[0]["error"]["error"], json!(-32600));
+        assert_eq!(messages[0]["error"]["error"], "WebRequestError");
 
         client.shutdown().await.unwrap();
         server_task.abort();
@@ -2200,7 +2200,7 @@ mod async_stream_tests {
             }
         })).unwrap();
         assert_eq!(response["id"], 9);
-        assert_eq!(response["error"]["error"], -32600);
+        assert_eq!(response["error"]["error"], "WebRequestError");
     }
 
     #[tokio::test]
