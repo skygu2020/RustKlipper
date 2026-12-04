@@ -2095,6 +2095,21 @@ impl Printer {
         let session = self.mcus.session_handle(normalized).ok_or_else(|| {
             McuRegistryError::SessionNotFound { name: normalized.to_owned() }
         })?;
+        self.start_managed_mcu_clock_calibration_for_session(
+            normalized,
+            uptime_queue_id,
+            periodic_clock_queue_id,
+            session,
+        )
+    }
+
+    fn start_managed_mcu_clock_calibration_for_session(
+        &self,
+        normalized: &str,
+        uptime_queue_id: u64,
+        periodic_clock_queue_id: u64,
+        session: Arc<Mutex<klipper_transport::ReliableSerialSession>>,
+    ) -> Result<(), McuRegistryError> {
         let mut pending = self.mcu_clock_startups
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2418,18 +2433,23 @@ impl Printer {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&event.mcu);
             let Some(config) = config else { continue; };
-            // Identify completion belongs to the serial handle that initiated
-            // the exchange. Ignore a delayed event after same-name reconnect.
-            if config.session.as_ref().is_some_and(|session| {
-                !self.mcus.is_session_handle_current(&event.mcu, session)
-            }) {
-                continue;
-            }
-            if let Err(error) = self.start_managed_mcu_clock_calibration(
-                &event.mcu,
-                config.uptime_queue_id,
-                config.periodic_clock_queue_id,
-            ) {
+            // Keep the identify result and clock bootstrap on the exact same
+            // session handle; a reconnect between these steps must not inherit
+            // the previous session's startup queues.
+            let result = match config.session {
+                Some(session) => self.start_managed_mcu_clock_calibration_for_session(
+                    &event.mcu,
+                    config.uptime_queue_id,
+                    config.periodic_clock_queue_id,
+                    session,
+                ),
+                None => self.start_managed_mcu_clock_calibration(
+                    &event.mcu,
+                    config.uptime_queue_id,
+                    config.periodic_clock_queue_id,
+                ),
+            };
+            if let Err(error) = result {
                 errors.push(McuStartupError::new(
                     event.mcu.clone(), McuStartupFailureKind::Startup, error.to_string(),
                 ));
