@@ -249,7 +249,7 @@ impl GCodeDispatcher {
             .into_iter()
             .filter(|(name, _)| {
                 active.contains_key(name)
-                    || builtin_command_help().iter().any(|(builtin, _)| *builtin == name)
+                    || builtin_command_help().iter().any(|(builtin, _)| *builtin == name.as_str())
             })
             .collect()
     }
