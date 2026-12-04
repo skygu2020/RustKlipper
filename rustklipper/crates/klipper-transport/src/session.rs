@@ -500,6 +500,12 @@ impl ReliableSerialSession {
 
     pub fn has_dictionary(&self) -> bool { self.dictionary.is_some() }
 
+    /// Borrow the dictionary installed from this MCU's completed identify exchange.
+    /// Callers must not substitute a dictionary from another MCU or firmware build.
+    pub fn identify_dictionary(&self) -> Option<&IdentifyDictionary> {
+        self.dictionary.as_ref()
+    }
+
     /// Current high-level MCU startup phase. This is observational; the
     /// lower-level request APIs remain available for advanced/manual flows.
     pub fn startup_stage(&self) -> McuStartupStage {
