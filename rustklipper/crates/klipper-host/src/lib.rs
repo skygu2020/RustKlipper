@@ -2014,11 +2014,26 @@ impl Printer {
                 session: Some(session.clone()),
             });
         }
-        if let Err(error) = self.mcus.start_identify(normalized, identify_queue_id, identify_chunk_size) {
-            self.mcu_identify_startups.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(normalized);
-            return Err(error);
+        let identify_result = self.mcus.with_session_handle(normalized, &session, |session| {
+            session.request_identify_chunk(identify_queue_id, 0, identify_chunk_size)
+        });
+        match identify_result {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                self.mcu_identify_startups.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(normalized);
+                return Err(McuRegistryError::SessionOperation {
+                    name: normalized.to_owned(),
+                    message: error.to_string(),
+                });
+            }
+            None => {
+                self.mcu_identify_startups.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(normalized);
+                return Err(McuRegistryError::SessionNotFound { name: normalized.to_owned() });
+            }
         }
         if !self.mcus.is_session_handle_current(normalized, &session) {
             self.clear_mcu_startup_for(normalized);
@@ -2093,11 +2108,20 @@ impl Printer {
                 message: "clock startup is already being coordinated".to_owned(),
             });
         }
-        self.mcus.set_periodic_clock_queue_id(normalized, periodic_clock_queue_id)?;
-        let waiter = self.mcus.start_clock_calibration(normalized, uptime_queue_id)?;
-        if !self.mcus.is_session_handle_current(normalized, &session) {
-            return Err(McuRegistryError::SessionNotFound { name: normalized.to_owned() });
-        }
+        let waiter = self.mcus.with_session_handle(normalized, &session, |session| {
+            session.set_periodic_clock_queue_id(periodic_clock_queue_id)?;
+            session.start_clock_calibration(uptime_queue_id)
+        });
+        let waiter = match waiter {
+            Some(Ok(waiter)) => waiter,
+            Some(Err(error)) => return Err(McuRegistryError::SessionOperation {
+                name: normalized.to_owned(),
+                message: error.to_string(),
+            }),
+            None => return Err(McuRegistryError::SessionNotFound {
+                name: normalized.to_owned(),
+            }),
+        };
         pending.insert(normalized.to_owned(), PendingMcuClockStartup {
             queue_id: uptime_queue_id,
             session: Some(session),
@@ -2191,7 +2215,7 @@ impl Printer {
                 message: "config handshake is already being coordinated".to_owned(),
             });
         }
-        let waiter = self.mcus.with_session(normalized, |session| {
+        let waiter = self.mcus.with_session_handle(normalized, &session, |session| {
             session.begin_config_handshake(queue_id)
         });
         if !self.mcus.is_session_handle_current(normalized, &session) {
@@ -2264,13 +2288,15 @@ impl Printer {
             };
             match current.kind {
                 McuConfigWaitKind::Initial => {
-                    let result = self.mcus.with_session(&name, |session| {
-                        session.advance_config_handshake(
+                    let result = current.session.as_ref().and_then(|session_handle| {
+                        self.mcus.with_session_handle(&name, session_handle, |session| {
+                            session.advance_config_handshake(
                             current.queue_id,
                             &mut current.handshake,
                             response,
                             current.firmware_restart,
-                        )
+                            )
+                        })
                     });
                     match result {
                         Some(Ok(waiter)) => {
@@ -2291,8 +2317,10 @@ impl Printer {
                     }
                 }
                 McuConfigWaitKind::Final => {
-                    let result = self.mcus.with_session(&name, |session| {
-                        session.complete_config_handshake(&mut current.handshake, response)
+                    let result = current.session.as_ref().and_then(|session_handle| {
+                        self.mcus.with_session_handle(&name, session_handle, |session| {
+                            session.complete_config_handshake(&mut current.handshake, response)
+                        })
                     });
                     match result {
                         Some(Ok(usable_move_count)) => configured.push(McuConfigReady {
@@ -2423,18 +2451,24 @@ impl Printer {
                 }
             };
             let next = match current.kind {
-                McuClockWaitKind::Uptime => self.mcus.begin_clock_calibration(
-                    &name, current.queue_id, response,
-                ).map(|waiter| Some(PendingMcuClockStartup {
+                McuClockWaitKind::Uptime => current.session.as_ref()
+                    .and_then(|session_handle| self.mcus.with_session_handle(&name, session_handle, |session| {
+                        session.begin_clock_calibration(current.queue_id, response)
+                    }))
+                    .unwrap_or_else(|| Err(klipper_transport::SessionError::Disconnected))
+                    .map(|waiter| Some(PendingMcuClockStartup {
                     queue_id: current.queue_id,
                     session: current.session.clone(),
                     kind: McuClockWaitKind::Clock,
                     deadline: mcu_startup_deadline(),
                     waiter,
                 })),
-                McuClockWaitKind::Clock => self.mcus.handle_clock_calibration_response(
-                    &name, current.queue_id, response,
-                ).map(|waiter| waiter.map(|waiter| PendingMcuClockStartup {
+                McuClockWaitKind::Clock => current.session.as_ref()
+                    .and_then(|session_handle| self.mcus.with_session_handle(&name, session_handle, |session| {
+                        session.handle_clock_calibration_response(current.queue_id, response)
+                    }))
+                    .unwrap_or_else(|| Err(klipper_transport::SessionError::Disconnected))
+                    .map(|waiter| waiter.map(|waiter| PendingMcuClockStartup {
                     queue_id: current.queue_id,
                     session: current.session.clone(),
                     kind: McuClockWaitKind::Clock,
