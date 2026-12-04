@@ -120,6 +120,7 @@ struct McuStartupQueueConfig {
 struct PendingMcuClockStartup {
     queue_id: u64,
     kind: McuClockWaitKind,
+    deadline: std::time::Instant,
     waiter: klipper_transport::ResponseWaiter,
 }
 
@@ -133,8 +134,17 @@ struct PendingMcuConfigStartup {
     queue_id: u64,
     firmware_restart: bool,
     kind: McuConfigWaitKind,
+    deadline: std::time::Instant,
     handshake: klipper_transport::McuConfigHandshake,
     waiter: klipper_transport::ResponseWaiter,
+}
+
+/// Maximum time allowed for one MCU startup response (uptime, clock sample,
+/// or either config query). This is independent of the short Host poll wait.
+const MCU_STARTUP_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn mcu_startup_deadline() -> std::time::Instant {
+    std::time::Instant::now() + MCU_STARTUP_RESPONSE_TIMEOUT
 }
 
 const MCU_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
@@ -2049,6 +2059,7 @@ impl Printer {
         pending.insert(normalized.to_owned(), PendingMcuClockStartup {
             queue_id: uptime_queue_id,
             kind: McuClockWaitKind::Uptime,
+            deadline: mcu_startup_deadline(),
             waiter,
         });
         Ok(())
@@ -2150,6 +2161,7 @@ impl Printer {
             queue_id,
             firmware_restart,
             kind: McuConfigWaitKind::Initial,
+            deadline: mcu_startup_deadline(),
             handshake,
             waiter,
         });
@@ -2173,6 +2185,13 @@ impl Printer {
             let response = match current.waiter.try_recv() {
                 Ok(Some(response)) => response,
                 Ok(None) => {
+                    if std::time::Instant::now() >= current.deadline {
+                        errors.push(McuStartupError {
+                            mcu: name,
+                            message: format!("config {:?} response timed out after {:?}", current.kind, MCU_STARTUP_RESPONSE_TIMEOUT),
+                        });
+                        continue;
+                    }
                     self.mcu_config_startups.lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(name, current);
@@ -2199,6 +2218,7 @@ impl Printer {
                     match result {
                         Some(Ok(waiter)) => {
                             current.kind = McuConfigWaitKind::Final;
+                            current.deadline = mcu_startup_deadline();
                             current.waiter = waiter;
                             self.mcu_config_startups.lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2311,6 +2331,13 @@ impl Printer {
             let response = match current.waiter.try_recv() {
                 Ok(Some(response)) => response,
                 Ok(None) => {
+                    if std::time::Instant::now() >= current.deadline {
+                        errors.push(McuStartupError {
+                            mcu: name,
+                            message: format!("clock {:?} response timed out after {:?}", current.kind, MCU_STARTUP_RESPONSE_TIMEOUT),
+                        });
+                        continue;
+                    }
                     self.mcu_clock_startups.lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(name, current);
@@ -2327,6 +2354,7 @@ impl Printer {
                 ).map(|waiter| Some(PendingMcuClockStartup {
                     queue_id: current.queue_id,
                     kind: McuClockWaitKind::Clock,
+                    deadline: mcu_startup_deadline(),
                     waiter,
                 })),
                 McuClockWaitKind::Clock => self.mcus.handle_clock_calibration_response(
@@ -2334,6 +2362,7 @@ impl Printer {
                 ).map(|waiter| waiter.map(|waiter| PendingMcuClockStartup {
                     queue_id: current.queue_id,
                     kind: McuClockWaitKind::Clock,
+                    deadline: mcu_startup_deadline(),
                     waiter,
                 })),
             };
@@ -2672,6 +2701,7 @@ mod tests {
             PendingMcuClockStartup {
                 queue_id: 2,
                 kind: McuClockWaitKind::Uptime,
+                deadline: mcu_startup_deadline(),
                 waiter: clock_waiter,
             },
         );
@@ -2691,11 +2721,11 @@ mod tests {
         let mcu_b_waiter = router.register("uptime", None);
         printer.mcu_clock_startups.lock().unwrap().insert(
             "mcu-a".to_owned(),
-            PendingMcuClockStartup { queue_id: 1, kind: McuClockWaitKind::Uptime, waiter: mcu_a_waiter },
+            PendingMcuClockStartup { queue_id: 1, kind: McuClockWaitKind::Uptime, deadline: mcu_startup_deadline(), waiter: mcu_a_waiter },
         );
         printer.mcu_clock_startups.lock().unwrap().insert(
             "mcu-b".to_owned(),
-            PendingMcuClockStartup { queue_id: 2, kind: McuClockWaitKind::Uptime, waiter: mcu_b_waiter },
+            PendingMcuClockStartup { queue_id: 2, kind: McuClockWaitKind::Uptime, deadline: mcu_startup_deadline(), waiter: mcu_b_waiter },
         );
         printer.mcu_identify_startups.lock().unwrap().insert(
             "mcu-a".to_owned(),
