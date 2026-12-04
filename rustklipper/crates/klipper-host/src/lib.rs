@@ -44,6 +44,25 @@ struct McuMessageHandlerEntry {
     handler: McuMessageHandler,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct McuAnalogInReading {
+    pub clock: u32,
+    pub raw_value: u16,
+    /// Raw ADC accumulator divided by sample_count * MCU ADC_MAX.
+    pub value: f64,
+}
+
+type McuAnalogInHandler = Arc<dyn Fn(&McuAnalogInReport, &[McuAnalogInReading]) + Send + Sync>;
+
+struct McuAnalogInHandlerEntry {
+    id: u64,
+    mcu: String,
+    oid: u8,
+    report_clock: u32,
+    max_accumulated_value: u16,
+    handler: McuAnalogInHandler,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrinterState {
     Startup,
@@ -240,6 +259,12 @@ pub enum PrinterError {
     ObjectTypeMismatch { name: String },
     #[error("component name cannot be empty")]
     EmptyComponentName,
+    #[error("MCU analog input report clock must be nonzero")]
+    InvalidAnalogInReportClock,
+    #[error("MCU analog input accumulated ADC full-scale value must be nonzero")]
+    InvalidAnalogInScale,
+    #[error("analog input OID {oid} is already registered for MCU '{mcu}'")]
+    DuplicateAnalogIn { mcu: String, oid: u8 },
 }
 
 type ComponentFactory = Arc<
@@ -605,6 +630,7 @@ pub struct Printer {
     mcu_event_handlers: Mutex<Vec<McuEventHandler>>,
     next_mcu_message_handler_id: AtomicU64,
     mcu_message_handlers: Mutex<HashMap<u64, McuMessageHandlerEntry>>,
+    mcu_analog_in_handlers: Mutex<HashMap<(String, u8), McuAnalogInHandlerEntry>>,
     component_mcu_message_handlers: Mutex<HashMap<String, HashSet<u64>>>,
     component_gcode: Mutex<HashMap<String, HashSet<String>>>,
     gcode: Mutex<GCodeDispatcher>,
@@ -646,6 +672,7 @@ impl Printer {
             mcu_event_handlers: Mutex::new(Vec::new()),
             next_mcu_message_handler_id: AtomicU64::new(1),
             mcu_message_handlers: Mutex::new(HashMap::new()),
+            mcu_analog_in_handlers: Mutex::new(HashMap::new()),
             component_mcu_message_handlers: Mutex::new(HashMap::new()),
             component_gcode: Mutex::new(HashMap::new()),
             gcode: Mutex::new(GCodeDispatcher::new()),
@@ -2699,6 +2726,98 @@ impl Printer {
             .is_some()
     }
 
+    /// Register a typed ADC stream for one MCU/OID pair.
+    ///
+    /// report_clock is the configured interval between ADC samples in MCU
+    /// ticks. max_accumulated_value is sample_count * MCU ADC_MAX from the
+    /// identify dictionary. The callback receives raw and normalized samples.
+    pub fn register_mcu_analog_in_handler<F>(
+        &self,
+        mcu: &str,
+        oid: u8,
+        report_clock: u32,
+        max_accumulated_value: u16,
+        handler: F,
+    ) -> Result<u64, PrinterError>
+    where
+        F: Fn(&McuAnalogInReport, &[McuAnalogInReading]) + Send + Sync + 'static,
+    {
+        let mcu = mcu.trim();
+        if mcu.is_empty() {
+            return Err(PrinterError::EmptyComponentName);
+        }
+        if report_clock == 0 {
+            return Err(PrinterError::InvalidAnalogInReportClock);
+        }
+        if max_accumulated_value == 0 {
+            return Err(PrinterError::InvalidAnalogInScale);
+        }
+        let key = (mcu.to_owned(), oid);
+        let mut handlers = self.mcu_analog_in_handlers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if handlers.contains_key(&key) {
+            return Err(PrinterError::DuplicateAnalogIn { mcu: mcu.to_owned(), oid });
+        }
+        let id = self.next_mcu_message_handler_id.fetch_add(1, Ordering::Relaxed);
+        handlers.insert(key, McuAnalogInHandlerEntry {
+            id,
+            mcu: mcu.to_owned(),
+            oid,
+            report_clock,
+            max_accumulated_value,
+            handler: Arc::new(handler),
+        });
+        Ok(id)
+    }
+
+    /// Remove one typed ADC subscription. Existing in-flight callbacks retain
+    /// their handler snapshot and may finish after this method returns.
+    pub fn unregister_mcu_analog_in_handler(&self, id: u64) -> bool {
+        let mut handlers = self.mcu_analog_in_handlers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = handlers.iter()
+            .find_map(|(key, entry)| (entry.id == id).then(|| key.clone()));
+        key.and_then(|key| handlers.remove(&key)).is_some()
+    }
+
+    fn dispatch_mcu_analog_in(&self, events: &[McuSessionEvent]) -> usize {
+        let handlers: Vec<_> = self.mcu_analog_in_handlers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .map(|entry| (
+                entry.mcu.clone(), entry.oid, entry.report_clock,
+                entry.max_accumulated_value, entry.handler.clone(),
+            ))
+            .collect();
+        let mut panics = 0;
+        for event in events {
+            for (mcu, oid, report_clock, max_accumulated_value, handler) in &handlers {
+                if event.mcu != *mcu {
+                    continue;
+                }
+                let report = match event.analog_in_report(*report_clock) {
+                    Ok(Some(report)) if report.oid == *oid => report,
+                    _ => continue,
+                };
+                let scale = f64::from(*max_accumulated_value);
+                let readings: Vec<_> = report.samples.iter().map(|sample| McuAnalogInReading {
+                    clock: sample.clock,
+                    raw_value: sample.raw_value,
+                    value: f64::from(sample.raw_value) / scale,
+                }).collect();
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    handler(&report, &readings)
+                })).is_err() {
+                    panics += 1;
+                }
+            }
+        }
+        panics
+    }
+
     fn dispatch_mcu_messages(&self, events: &[McuSessionEvent]) -> usize {
         let mut handlers: Vec<_> = self.mcu_message_handlers
             .lock()
@@ -2802,6 +2921,8 @@ impl Printer {
         mcu_startup_errors.extend(config_errors);
         let mcu_handler_panics = self.dispatch_mcu_events(&mcus.events);
         let mcu_message_handler_panics = self.dispatch_mcu_messages(&mcus.events);
+        let mcu_message_handler_panics = mcu_message_handler_panics
+            + self.dispatch_mcu_analog_in(&mcus.events);
         PrinterRunBatch {
             reactor_callbacks,
             exit_reason: self.exit_reason(),
@@ -3617,6 +3738,97 @@ mod tests {
         }];
         assert_eq!(printer.dispatch_mcu_messages(&events), 0);
         assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn typed_analog_in_handler_receives_raw_and_normalized_samples_for_matching_oid() {
+        let printer = Printer::new();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let observed = received.clone();
+        let id = printer.register_mcu_analog_in_handler(" mcu0 ", 4, 100, 4_096, move |report, samples| {
+            assert_eq!(report.oid, 4);
+            observed.lock().unwrap().extend_from_slice(samples);
+        }).unwrap();
+        let events = vec![
+            McuSessionEvent {
+                mcu: "mcu0".to_owned(),
+                event: klipper_transport::SessionEvent::DecodedMessage {
+                    name: "analog_in_state".to_owned(),
+                    params: std::collections::BTreeMap::from([
+                        ("oid".to_owned(), serde_json::Value::from(4)),
+                        ("next_clock".to_owned(), serde_json::Value::from(200_u32)),
+                        ("values".to_owned(), serde_json::json!([0, 8, 0, 16])),
+                    ]),
+                    receive_time: 1.0,
+                },
+            },
+            McuSessionEvent {
+                mcu: "mcu0".to_owned(),
+                event: klipper_transport::SessionEvent::DecodedMessage {
+                    name: "analog_in_state".to_owned(),
+                    params: std::collections::BTreeMap::from([
+                        ("oid".to_owned(), serde_json::Value::from(5)),
+                        ("next_clock".to_owned(), serde_json::Value::from(200_u32)),
+                        ("values".to_owned(), serde_json::json!([0, 8])),
+                    ]),
+                    receive_time: 1.0,
+                },
+            },
+        ];
+        assert_eq!(printer.dispatch_mcu_analog_in(&events), 0);
+        let samples = received.lock().unwrap();
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0], McuAnalogInReading { clock: 0, raw_value: 2_048, value: 0.5 });
+        assert_eq!(samples[1], McuAnalogInReading { clock: 100, raw_value: 4_096, value: 1.0 });
+        drop(samples);
+        assert!(printer.unregister_mcu_analog_in_handler(id));
+        assert!(!printer.unregister_mcu_analog_in_handler(id));
+    }
+
+    #[test]
+    fn typed_analog_in_registration_validates_metadata_and_duplicate_oid() {
+        let printer = Printer::new();
+        assert_eq!(
+            printer.register_mcu_analog_in_handler("mcu", 1, 0, 4_096, |_| {}),
+            Err(PrinterError::InvalidAnalogInReportClock),
+        );
+        assert_eq!(
+            printer.register_mcu_analog_in_handler("mcu", 1, 10, 0, |_| {}),
+            Err(PrinterError::InvalidAnalogInScale),
+        );
+        let id = printer.register_mcu_analog_in_handler("mcu", 1, 10, 4_096, |_, _| {}).unwrap();
+        assert_eq!(
+            printer.register_mcu_analog_in_handler("mcu", 1, 10, 4_096, |_, _| {}),
+            Err(PrinterError::DuplicateAnalogIn { mcu: "mcu".to_owned(), oid: 1 }),
+        );
+        assert!(printer.unregister_mcu_analog_in_handler(id));
+    }
+
+    #[test]
+    fn panicking_typed_analog_in_handler_is_isolated() {
+        let printer = Printer::new();
+        let called = Arc::new(AtomicBool::new(false));
+        printer.register_mcu_analog_in_handler("mcu", 1, 10, 100, |_, _| {
+            panic!("ADC callback panic");
+        }).unwrap();
+        let observed = called.clone();
+        printer.register_mcu_analog_in_handler("mcu", 2, 10, 100, move |_, _| {
+            observed.store(true, Ordering::SeqCst);
+        }).unwrap();
+        let event = |oid| McuSessionEvent {
+            mcu: "mcu".to_owned(),
+            event: klipper_transport::SessionEvent::DecodedMessage {
+                name: "analog_in_state".to_owned(),
+                params: std::collections::BTreeMap::from([
+                    ("oid".to_owned(), serde_json::Value::from(oid)),
+                    ("next_clock".to_owned(), serde_json::Value::from(20_u32)),
+                    ("values".to_owned(), serde_json::json!([1, 0])),
+                ]),
+                receive_time: 1.0,
+            },
+        };
+        assert_eq!(printer.dispatch_mcu_analog_in(&[event(1), event(2)]), 1);
+        assert!(called.load(Ordering::SeqCst));
     }
 
     #[test]
