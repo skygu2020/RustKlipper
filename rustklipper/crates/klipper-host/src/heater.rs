@@ -383,7 +383,10 @@ impl HeaterController {
                 queue_heater_power(mcus, output, clock, result.power)?;
                 Ok(result)
             }
-            Err(error @ HeaterError::TemperatureOutOfRange { .. }) => {
+            Err(error) => {
+                // Any invalid feedback sample makes the controller state
+                // untrustworthy. Attempt a safe-off command before surfacing
+                // the original fault to the printer lifecycle.
                 match queue_heater_power(mcus, output, clock, 0.0) {
                     Ok(()) => Err(HeaterRuntimeError::Control(error)),
                     Err(output_error) => Err(HeaterRuntimeError::SensorFault {
@@ -392,8 +395,32 @@ impl HeaterController {
                     }),
                 }
             }
-            Err(error) => Err(HeaterRuntimeError::Control(error)),
         }
+    }
+
+    /// Run heater feedback, schedule the output, and transition the printer
+    /// to shutdown on any feedback or MCU scheduling failure.
+    ///
+    /// The safe-off PWM command is attempted by update_and_queue before this
+    /// method requests shutdown. If that command itself fails, the combined
+    /// SensorFault remains available in the returned error and the printer is
+    /// still shut down.
+    pub fn update_and_queue_with_shutdown(
+        &mut self,
+        printer: &crate::Printer,
+        mcus: &McuRegistry,
+        output: &HeaterOutputPin,
+        timestamp: f64,
+        temperature: f64,
+        clock: u32,
+    ) -> Result<HeaterOutput, HeaterRuntimeError> {
+        let result = self.update_and_queue(
+            mcus, output, timestamp, temperature, clock,
+        );
+        if let Err(error) = &result {
+            printer.invoke_shutdown(format!("Heater control failure: {error}"));
+        }
+        result
     }
 
     /// Reset controller history after a sensor reconnect or control-profile
