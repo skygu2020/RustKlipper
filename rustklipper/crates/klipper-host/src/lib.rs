@@ -3860,6 +3860,33 @@ mod tests {
     }
 
     #[test]
+    fn component_unload_removes_owned_typed_analog_in_subscriptions() {
+        let printer = Printer::new();
+        let called = Arc::new(AtomicBool::new(false));
+        let observed = called.clone();
+        let id = printer.register_component_mcu_analog_in_handler(
+            "adc_component", "mcu", 3, 10, 100,
+            move |_, _| { observed.store(true, Ordering::SeqCst); },
+        ).unwrap();
+        assert!(printer.remove_component_mcu_message_handlers("adc_component"));
+        assert!(!printer.unregister_mcu_analog_in_handler(id));
+        let event = McuSessionEvent {
+            mcu: "mcu".to_owned(),
+            event: klipper_transport::SessionEvent::DecodedMessage {
+                name: "analog_in_state".to_owned(),
+                params: std::collections::BTreeMap::from([
+                    ("oid".to_owned(), serde_json::Value::from(3)),
+                    ("next_clock".to_owned(), serde_json::Value::from(10_u32)),
+                    ("values".to_owned(), serde_json::json!([1, 0])),
+                ]),
+                receive_time: 1.0,
+            },
+        };
+        assert_eq!(printer.dispatch_mcu_analog_in(&[event]), 0);
+        assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn panicking_typed_analog_in_handler_is_isolated() {
         let printer = Printer::new();
         let called = Arc::new(AtomicBool::new(false));
