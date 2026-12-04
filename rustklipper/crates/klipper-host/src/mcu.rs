@@ -31,6 +31,100 @@ pub struct McuSessionEvent {
     pub event: SessionEvent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McuAnalogInSample {
+    /// The sample's MCU clock, kept as a 32-bit value until the owning
+    /// session's clock synchronizer extends it across timer wraparound.
+    pub clock: u32,
+    /// Little-endian raw ADC accumulator reported by the MCU.
+    pub raw_value: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McuAnalogInReport {
+    pub mcu: String,
+    pub oid: u8,
+    /// Firmware's next_begin_time for the final sample in this batch.
+    pub next_clock: u32,
+    pub samples: Vec<McuAnalogInSample>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum McuAnalogInDecodeError {
+    #[error("analog_in_state report clock interval must be nonzero")]
+    ZeroReportClock,
+    #[error("analog_in_state is missing or has an invalid '{0}' field")]
+    InvalidField(&'static str),
+    #[error("analog_in_state values buffer is empty")]
+    EmptyValues,
+    #[error("analog_in_state values buffer has an incomplete 16-bit sample")]
+    OddValueByteCount,
+}
+
+fn analog_in_u32(params: &BTreeMap<String, Value>, field: &'static str) -> Result<u32, McuAnalogInDecodeError> {
+    params.get(field)
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .or_else(|| params.get(field).and_then(Value::as_i64)
+            .and_then(|value| u32::try_from(value).ok()))
+        .ok_or(McuAnalogInDecodeError::InvalidField(field))
+}
+
+impl McuSessionEvent {
+    /// Decode one unsolicited Klipper analog_in_state message using the
+    /// report interval configured for this ADC OID. Non-ADC events return None.
+    pub fn analog_in_report(
+        &self,
+        report_clock: u32,
+    ) -> Result<Option<McuAnalogInReport>, McuAnalogInDecodeError> {
+        let SessionEvent::DecodedMessage { name, params, .. } = &self.event else {
+            return Ok(None);
+        };
+        if name != "analog_in_state" {
+            return Ok(None);
+        }
+        if report_clock == 0 {
+            return Err(McuAnalogInDecodeError::ZeroReportClock);
+        }
+        let oid = params.get("oid")
+            .and_then(Value::as_u64)
+            .and_then(|value| u8::try_from(value).ok())
+            .or_else(|| params.get("oid").and_then(Value::as_i64)
+                .and_then(|value| u8::try_from(value).ok()))
+            .ok_or(McuAnalogInDecodeError::InvalidField("oid"))?;
+        let next_clock = analog_in_u32(params, "next_clock")?;
+        let values = params.get("values")
+            .and_then(Value::as_array)
+            .ok_or(McuAnalogInDecodeError::InvalidField("values"))?;
+        if values.is_empty() {
+            return Err(McuAnalogInDecodeError::EmptyValues);
+        }
+        if values.len() % 2 != 0 {
+            return Err(McuAnalogInDecodeError::OddValueByteCount);
+        }
+        let bytes = values.iter().map(|value| {
+            value.as_u64().and_then(|byte| u8::try_from(byte).ok())
+                .or_else(|| value.as_i64().and_then(|byte| u8::try_from(byte).ok()))
+                .ok_or(McuAnalogInDecodeError::InvalidField("values"))
+        }).collect::<Result<Vec<_>, _>>()?;
+        let sample_count = bytes.len() / 2;
+        let samples = bytes.chunks_exact(2).enumerate().map(|(index, pair)| {
+            let samples_after = u32::try_from(sample_count - index)
+                .unwrap_or(u32::MAX);
+            McuAnalogInSample {
+                clock: next_clock.wrapping_sub(samples_after.wrapping_mul(report_clock)),
+                raw_value: u16::from_le_bytes([pair[0], pair[1]]),
+            }
+        }).collect();
+        Ok(Some(McuAnalogInReport {
+            mcu: self.mcu.clone(),
+            oid,
+            next_clock,
+            samples,
+        }))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McuPollError {
     pub mcu: String,
@@ -620,6 +714,82 @@ fn normalize_mcu_name(name: String) -> Result<String, McuRegistryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analog_in_event_decodes_little_endian_samples_and_backdates_each_sample() {
+        let event = McuSessionEvent {
+            mcu: " mcu ".to_owned(),
+            event: SessionEvent::DecodedMessage {
+                name: "analog_in_state".to_owned(),
+                params: BTreeMap::from([
+                    ("oid".to_owned(), Value::from(7)),
+                    ("next_clock".to_owned(), Value::from(1_000_u32)),
+                    ("values".to_owned(), serde_json::json!([0x34, 0x12, 0xcd, 0xab])),
+                ]),
+                receive_time: 2.0,
+            },
+        };
+        let report = event.analog_in_report(100).unwrap().unwrap();
+        assert_eq!(report.mcu, " mcu ");
+        assert_eq!(report.oid, 7);
+        assert_eq!(report.next_clock, 1_000);
+        assert_eq!(report.samples, vec![
+            McuAnalogInSample { clock: 800, raw_value: 0x1234 },
+            McuAnalogInSample { clock: 900, raw_value: 0xabcd },
+        ]);
+    }
+
+    #[test]
+    fn analog_in_event_clock_arithmetic_wraps_like_the_firmware_clock() {
+        let event = McuSessionEvent {
+            mcu: "mcu".to_owned(),
+            event: SessionEvent::DecodedMessage {
+                name: "analog_in_state".to_owned(),
+                params: BTreeMap::from([
+                    ("oid".to_owned(), Value::from(1)),
+                    ("next_clock".to_owned(), Value::from(25_u32)),
+                    ("values".to_owned(), serde_json::json!([1, 0, 2, 0])),
+                ]),
+                receive_time: 1.0,
+            },
+        };
+        let report = event.analog_in_report(20).unwrap().unwrap();
+        assert_eq!(report.samples[0].clock, u32::MAX - 14);
+        assert_eq!(report.samples[1].clock, 5);
+    }
+
+    #[test]
+    fn analog_in_event_rejects_malformed_dynamic_value_buffers() {
+        let make_event = |values: Value| McuSessionEvent {
+            mcu: "mcu".to_owned(),
+            event: SessionEvent::DecodedMessage {
+                name: "analog_in_state".to_owned(),
+                params: BTreeMap::from([
+                    ("oid".to_owned(), Value::from(1)),
+                    ("next_clock".to_owned(), Value::from(10_u32)),
+                    ("values".to_owned(), values),
+                ]),
+                receive_time: 1.0,
+            },
+        };
+        assert_eq!(make_event(serde_json::json!([])).analog_in_report(1), Err(McuAnalogInDecodeError::EmptyValues));
+        assert_eq!(make_event(serde_json::json!([1])).analog_in_report(1), Err(McuAnalogInDecodeError::OddValueByteCount));
+        assert_eq!(make_event(serde_json::json!([1, 256])).analog_in_report(1), Err(McuAnalogInDecodeError::InvalidField("values")));
+        assert_eq!(make_event(serde_json::json!([1, 0])).analog_in_report(0), Err(McuAnalogInDecodeError::ZeroReportClock));
+    }
+
+    #[test]
+    fn analog_in_event_ignores_unrelated_session_messages() {
+        let event = McuSessionEvent {
+            mcu: "mcu".to_owned(),
+            event: SessionEvent::DecodedMessage {
+                name: "clock".to_owned(),
+                params: BTreeMap::new(),
+                receive_time: 1.0,
+            },
+        };
+        assert_eq!(event.analog_in_report(100).unwrap(), None);
+    }
 
     #[test]
     fn poisoned_session_cleanup_does_not_remove_a_replacement_handle() {
