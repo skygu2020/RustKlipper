@@ -3789,11 +3789,11 @@ mod tests {
     fn typed_analog_in_registration_validates_metadata_and_duplicate_oid() {
         let printer = Printer::new();
         assert_eq!(
-            printer.register_mcu_analog_in_handler("mcu", 1, 0, 4_096, |_| {}),
+            printer.register_mcu_analog_in_handler("mcu", 1, 0, 4_096, |_, _| {}),
             Err(PrinterError::InvalidAnalogInReportClock),
         );
         assert_eq!(
-            printer.register_mcu_analog_in_handler("mcu", 1, 10, 0, |_| {}),
+            printer.register_mcu_analog_in_handler("mcu", 1, 10, 0, |_, _| {}),
             Err(PrinterError::InvalidAnalogInScale),
         );
         let id = printer.register_mcu_analog_in_handler("mcu", 1, 10, 4_096, |_, _| {}).unwrap();
