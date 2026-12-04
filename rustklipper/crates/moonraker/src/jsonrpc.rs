@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -81,6 +82,16 @@ impl RpcResponse {
 }
 
 type RpcHandler = Arc<dyn Fn(Value) -> Result<Value, RpcError> + Send + Sync>;
+
+/// Keep a faulty application handler from unwinding through the HTTP or
+/// WebSocket connection task. A request receives JSON-RPC's internal-error
+/// response; a notification remains response-free.
+fn invoke_handler(handler: &RpcHandler, params: Value) -> Result<Value, RpcError> {
+    match catch_unwind(AssertUnwindSafe(|| handler(params))) {
+        Ok(result) => result,
+        Err(_) => Err(RpcError::internal_error("RPC method handler panicked")),
+    }
+}
 
 /// Method registry and JSON-RPC 2.0 request dispatcher.
 ///
@@ -207,13 +218,13 @@ impl JsonRpcRouter {
             // JSON-RPC notifications must not receive any response, even if
             // the method is unknown or its handler returns an error.
             if let Some(handler) = self.methods.get(&method) {
-                let _ = handler(params);
+                let _ = invoke_handler(handler, params);
             }
             return None;
         };
 
         match self.methods.get(&method) {
-            Some(handler) => Some(match handler(params) {
+            Some(handler) => Some(match invoke_handler(handler, params) {
                 Ok(result) => RpcResponse::success(id, result),
                 Err(error) => RpcResponse::failure(id, error),
             }),
@@ -239,6 +250,39 @@ mod tests {
             Ok(json!(sum))
         }).unwrap();
         router
+    }
+
+    #[test]
+    fn panicking_request_handler_returns_internal_error_and_router_survives() {
+        let mut router = JsonRpcRouter::new();
+        router.register("panic", |_| -> Result<Value, RpcError> {
+            panic!("simulated application handler panic");
+        }).unwrap();
+        router.register("healthy", |_| Ok(json!({"ready": true}))).unwrap();
+
+        let response = router.handle_value(json!({
+            "jsonrpc": "2.0", "id": 7, "method": "panic"
+        })).unwrap();
+        assert_eq!(response["id"], 7);
+        assert_eq!(response["error"]["code"], -32603);
+        assert_eq!(response["error"]["message"], "RPC method handler panicked");
+
+        let healthy = router.handle_value(json!({
+            "jsonrpc": "2.0", "id": 8, "method": "healthy"
+        })).unwrap();
+        assert_eq!(healthy["result"]["ready"], true);
+    }
+
+    #[test]
+    fn panicking_notification_handler_does_not_produce_a_response() {
+        let mut router = JsonRpcRouter::new();
+        router.register("panic", |_| -> Result<Value, RpcError> {
+            panic!("simulated notification handler panic");
+        }).unwrap();
+
+        assert!(router.handle_value(json!({
+            "jsonrpc": "2.0", "method": "panic"
+        })).is_none());
     }
 
     #[test]
