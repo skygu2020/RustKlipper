@@ -360,7 +360,7 @@ impl KlippyApiDispatcher {
         printer: std::sync::Arc<crate::Printer>,
     ) -> Result<(), KlippyApiRpcError> {
         self.register("emergency_stop", move |_params| {
-            printer.invoke_shutdown("Emergency stop");
+            printer.invoke_shutdown("Shutdown due to webhooks request");
             Ok(serde_json::json!({}))
         })
     }
@@ -1156,7 +1156,7 @@ mod tests {
             .unwrap();
         assert_eq!(response, json!({"id":3,"result":{}}));
         assert_eq!(printer.state(), crate::PrinterState::Shutdown);
-        assert_eq!(printer.state_message(), "Emergency stop");
+        assert_eq!(printer.state_message(), "Shutdown due to webhooks request");
     }
 
     #[test]
