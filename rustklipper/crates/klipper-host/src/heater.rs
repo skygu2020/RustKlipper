@@ -260,7 +260,8 @@ impl HeaterController {
     ///
     /// Sensor values outside the configured safety limits immediately force
     /// zero power and return an error so the caller can initiate printer
-    /// shutdown. Timestamps are host monotonic seconds, not MCU raw clocks.
+    /// shutdown. Timestamps are calibrated MCU print-time seconds (monotonic),
+    /// not raw MCU timer values or wall-clock timestamps.
     pub fn update(
         &mut self,
         timestamp: f64,
@@ -368,7 +369,7 @@ impl HeaterController {
     }
 
     /// Run feedback control and schedule the resulting PWM value on the MCU.
-    /// An out-of-range sensor value first queues zero power; failure to queue
+    /// Any invalid feedback sample first queues zero power; failure to queue
     /// that safety command is reported together with the original sensor fault.
     pub fn update_and_queue(
         &mut self,
@@ -401,10 +402,10 @@ impl HeaterController {
     /// Run heater feedback, schedule the output, and transition the printer
     /// to shutdown on any feedback or MCU scheduling failure.
     ///
-    /// The safe-off PWM command is attempted by update_and_queue before this
-    /// method requests shutdown. If that command itself fails, the combined
-    /// SensorFault remains available in the returned error and the printer is
-    /// still shut down.
+    /// The safe-off PWM command is attempted before this method requests
+    /// shutdown. If scheduling the normal output failed, or the first safe-off
+    /// attempt failed, this method retries safe-off and records any retry error
+    /// in the shutdown reason.
     pub fn update_and_queue_with_shutdown(
         &mut self,
         printer: &crate::Printer,
