@@ -151,6 +151,19 @@ impl KlippyApiCodec {
 }
 
 
+/// Host process metadata exposed by Klippy's `info` endpoint.
+///
+/// Python-specific fields (`python_path`, `klipper_path`, `user_id`, and
+/// `group_id`) are intentionally not fabricated by the Rust host. Unix and
+/// Windows deployments can populate the portable start-argument fields here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KlippyApiStartArgs {
+    pub log_file: Option<String>,
+    pub config_file: Option<String>,
+    pub software_version: Option<String>,
+    pub cpu_info: Option<String>,
+}
+
 /// A method implementation registered with the host-side Klippy API dispatcher.
 pub type KlippyApiMethod = std::sync::Arc<
     dyn Fn(Value) -> Result<Value, KlippyApiRpcError> + Send + Sync + 'static,
@@ -450,10 +463,29 @@ impl KlippyApiDispatcher {
         printer: std::sync::Arc<crate::Printer>,
         software_version: impl Into<String>,
     ) -> Result<(), KlippyApiRpcError> {
-        let software_version = software_version.into();
+        self.register_printer_info_with_start_args(
+            printer,
+            KlippyApiStartArgs {
+                software_version: Some(software_version.into()),
+                ..KlippyApiStartArgs::default()
+            },
+        )
+    }
+
+    /// Register the full portable subset of Klipper's `info` response.
+    ///
+    /// The upstream endpoint also reports Python executable/package paths and
+    /// Unix uid/gid. Those values have no truthful cross-platform equivalent
+    /// in this Rust host, so they are omitted rather than guessed.
+    pub fn register_printer_info_with_start_args(
+        &self,
+        printer: std::sync::Arc<crate::Printer>,
+        start_args: KlippyApiStartArgs,
+    ) -> Result<(), KlippyApiRpcError> {
+        let hostname = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .unwrap_or_default();
         self.register("info", move |params| {
-            // Klipper accepts arbitrary client metadata, but the top-level
-            // client_info value must be a JSON object when supplied.
             if params.get("client_info").is_some_and(|value| !value.is_object()) {
                 return Err(KlippyApiRpcError::invalid_request(
                     "info client_info parameter must be an object"
@@ -469,8 +501,12 @@ impl KlippyApiDispatcher {
             Ok(serde_json::json!({
                 "state": state,
                 "state_message": status.message,
-                "software_version": software_version,
+                "hostname": hostname,
                 "process_id": std::process::id(),
+                "log_file": start_args.log_file,
+                "config_file": start_args.config_file,
+                "software_version": start_args.software_version,
+                "cpu_info": start_args.cpu_info,
             }))
         })
     }
@@ -1110,6 +1146,56 @@ mod tests {
             "objects/subscribe",
             "register_remote_method"
         ]));
+    }
+
+    #[test]
+    fn printer_info_includes_portable_start_arguments_and_host_metadata() {
+        let printer = std::sync::Arc::new(crate::Printer::new());
+        printer.set_ready();
+        printer.set_state_message("Printer is ready");
+        let dispatcher = KlippyApiDispatcher::new();
+        dispatcher.register_printer_info_with_start_args(
+            printer,
+            KlippyApiStartArgs {
+                log_file: Some("/var/log/klippy.log".to_owned()),
+                config_file: Some("/etc/klipper/printer.cfg".to_owned()),
+                software_version: Some("v-test".to_owned()),
+                cpu_info: Some("x86_64".to_owned()),
+            },
+        ).unwrap();
+
+        let response = dispatcher.dispatch_value(json!({
+            "id": 31,
+            "method": "info",
+            "params": { "client_info": { "program": "moonraker", "version": "1.0" } }
+        })).unwrap();
+        let result = &response["result"];
+        assert_eq!(result["state"], "ready");
+        assert_eq!(result["state_message"], "Printer is ready");
+        assert_eq!(result["log_file"], "/var/log/klippy.log");
+        assert_eq!(result["config_file"], "/etc/klipper/printer.cfg");
+        assert_eq!(result["software_version"], "v-test");
+        assert_eq!(result["cpu_info"], "x86_64");
+        assert_eq!(result["process_id"], std::process::id());
+        assert!(result["hostname"].is_string());
+        assert!(result.get("python_path").is_none());
+        assert!(result.get("klipper_path").is_none());
+        assert!(result.get("user_id").is_none());
+        assert!(result.get("group_id").is_none());
+    }
+
+    #[test]
+    fn printer_info_rejects_non_object_client_metadata() {
+        let printer = std::sync::Arc::new(crate::Printer::new());
+        let dispatcher = KlippyApiDispatcher::new();
+        dispatcher.register_printer_info(printer, "test").unwrap();
+        let response = dispatcher.dispatch_value(json!({
+            "id": 32,
+            "method": "info",
+            "params": { "client_info": "invalid" }
+        })).unwrap();
+        assert_eq!(response["error"]["error"], "WebRequestError");
+        assert_eq!(response["error"]["message"], "info client_info parameter must be an object");
     }
 
     #[test]
