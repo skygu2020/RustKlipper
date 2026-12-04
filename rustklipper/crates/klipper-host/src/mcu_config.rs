@@ -6,6 +6,22 @@
 use klipper_protocol::IdentifyDictionary;
 use klipper_transport::{ConfigError, McuConfigPlan, OidAllocator, PinResolver, PinResolverError};
 
+/// Validation failures while registering a concrete MCU pin object.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum McuObjectConfigError {
+    #[error(transparent)]
+    Oid(#[from] ConfigError),
+    #[error("digital output with a nonzero max_duration must start and shut down at the same value")]
+    UnsafeDigitalOutDuration,
+    #[error("PWM cycle_ticks must be in 1..={max}; got {actual}")]
+    InvalidPwmCycle { actual: u32, max: u32 },
+    #[error("PWM max_duration exceeds the MCU scheduling limit: {actual} > {max}")]
+    InvalidMaxDuration { actual: u32, max: u32 },
+}
+
+/// Klipper's MCU command scheduler uses signed 31-bit future clock deltas.
+pub const MAX_MCU_SCHEDULE_TICKS: u32 = (1 << 31) - 1;
+
 /// Collects one MCU's host-side configuration declarations.
 ///
 /// This type does not infer firmware commands from generic printer config.
@@ -150,6 +166,63 @@ impl HostMcuConfigBuilder {
         self.pins.reserve_pin(pin, owner)
     }
 
+    /// Register a firmware-backed digital output using Klipper's
+    /// config_digital_out/update_digital_out command lifecycle.
+    /// A nonzero max_duration is only safe when startup and shutdown values match.
+    pub fn add_digital_out(
+        &mut self,
+        name: impl Into<String>,
+        pin: impl Into<String>,
+        start_value: bool,
+        shutdown_value: bool,
+        max_duration_ticks: u32,
+    ) -> Result<u8, McuObjectConfigError> {
+        if max_duration_ticks > MAX_MCU_SCHEDULE_TICKS {
+            return Err(McuObjectConfigError::InvalidMaxDuration { actual: max_duration_ticks, max: MAX_MCU_SCHEDULE_TICKS });
+        }
+        if max_duration_ticks != 0 && start_value != shutdown_value {
+            return Err(McuObjectConfigError::UnsafeDigitalOutDuration);
+        }
+        let oid = self.allocate_oid(name).map_err(McuObjectConfigError::Oid)?;
+        let pin = pin.into();
+        self.add_config_command(format!(
+            "config_digital_out oid={oid} pin={pin} value={} default_value={} max_duration={max_duration_ticks}",
+            u8::from(start_value), u8::from(shutdown_value),
+        ));
+        self.add_restart_command(format!("update_digital_out oid={oid} value={}", u8::from(start_value)));
+        Ok(oid)
+    }
+
+    /// Register a hardware PWM output. Values are expressed in the MCU's
+    /// PWM_MAX domain; restart_clock seeds the scheduled output queue.
+    pub fn add_hardware_pwm_out(
+        &mut self,
+        name: impl Into<String>,
+        pin: impl Into<String>,
+        cycle_ticks: u32,
+        start_value: u16,
+        shutdown_value: u16,
+        max_duration_ticks: u32,
+        restart_clock: u32,
+    ) -> Result<u8, McuObjectConfigError> {
+        if cycle_ticks == 0 || cycle_ticks > MAX_MCU_SCHEDULE_TICKS {
+            return Err(McuObjectConfigError::InvalidPwmCycle { actual: cycle_ticks, max: MAX_MCU_SCHEDULE_TICKS });
+        }
+        if max_duration_ticks > MAX_MCU_SCHEDULE_TICKS {
+            return Err(McuObjectConfigError::InvalidMaxDuration { actual: max_duration_ticks, max: MAX_MCU_SCHEDULE_TICKS });
+        }
+        if max_duration_ticks != 0 && start_value != shutdown_value {
+            return Err(McuObjectConfigError::UnsafeDigitalOutDuration);
+        }
+        let oid = self.allocate_oid(name).map_err(McuObjectConfigError::Oid)?;
+        let pin = pin.into();
+        self.add_config_command(format!(
+            "config_pwm_out oid={oid} pin={pin} cycle_ticks={cycle_ticks} value={start_value} default_value={shutdown_value} max_duration={max_duration_ticks}"
+        ));
+        self.add_restart_command(format!("queue_pwm_out oid={oid} clock={restart_clock} value={start_value}"));
+        Ok(oid)
+    }
+
     /// Append a command included in the config CRC and full-config sequence.
     pub fn add_config_command(&mut self, command: impl Into<String>) {
         self.config_lines.push(command.into());
@@ -206,7 +279,11 @@ mod tests {
                 "finalize_config crc=%u": 2,
                 "config_pin oid=%c pin=%u value=%u": 3,
                 "restart_pin oid=%c value=%u": 4,
-                "init_pin oid=%c value=%u": 5
+                "init_pin oid=%c value=%u": 5,
+                "config_digital_out oid=%c pin=%u value=%c default_value=%c max_duration=%u": 6,
+                "update_digital_out oid=%c value=%c": 7,
+                "config_pwm_out oid=%c pin=%u cycle_ticks=%u value=%c default_value=%c max_duration=%u": 8,
+                "queue_pwm_out oid=%c clock=%u value=%hu": 9
             },
             "responses": {}
         }"#).unwrap()
@@ -269,6 +346,40 @@ mod tests {
         assert_eq!(builder.allocate_oid("heater").unwrap(), 0);
         assert_eq!(builder.oid("fan"), Some(1));
         assert_eq!(builder.oid_count(), 2);
+    }
+
+    #[test]
+    fn digital_output_emits_klipper_config_and_restart_commands() {
+        let mut builder = HostMcuConfigBuilder::new(true);
+        let oid = builder.add_digital_out("heater_fan", "PA1", false, false, 250_000).unwrap();
+        assert_eq!(oid, 0);
+        assert_eq!(builder.oid("heater_fan"), Some(0));
+        assert_eq!(builder.config_commands(), &["config_digital_out oid=0 pin=PA1 value=0 default_value=0 max_duration=250000"]);
+        assert_eq!(builder.restart_commands(), &["update_digital_out oid=0 value=0"]);
+        assert!(builder.init_commands().is_empty());
+        let plan = builder.build(&dictionary()).unwrap();
+        assert_eq!(plan.crc(), crc32fast::hash(b"allocate_oids count=1\nconfig_digital_out oid=0 pin=PA1 value=0 default_value=0 max_duration=250000"));
+    }
+
+    #[test]
+    fn hardware_pwm_emits_config_and_restart_queue_seed() {
+        let mut builder = HostMcuConfigBuilder::new(true);
+        let oid = builder.add_hardware_pwm_out("part_cooling_fan", "PA0", 10_000, 128, 0, 0, 42_000).unwrap();
+        assert_eq!(oid, 0);
+        assert_eq!(builder.config_commands(), &["config_pwm_out oid=0 pin=PA0 cycle_ticks=10000 value=128 default_value=0 max_duration=0"]);
+        assert_eq!(builder.restart_commands(), &["queue_pwm_out oid=0 clock=42000 value=128"]);
+        let plan = builder.build(&dictionary()).unwrap();
+        assert_eq!(plan.crc(), crc32fast::hash(b"allocate_oids count=1\nconfig_pwm_out oid=0 pin=PA0 cycle_ticks=10000 value=128 default_value=0 max_duration=0"));
+    }
+
+    #[test]
+    fn invalid_pin_output_parameters_do_not_consume_oids_or_append_commands() {
+        let mut builder = HostMcuConfigBuilder::new(true);
+        assert!(matches!(builder.add_digital_out("unsafe", "PA0", true, false, 1), Err(McuObjectConfigError::UnsafeDigitalOutDuration)));
+        assert!(matches!(builder.add_hardware_pwm_out("bad_pwm", "PA0", 0, 0, 0, 0, 0), Err(McuObjectConfigError::InvalidPwmCycle { actual: 0, .. })));
+        assert_eq!(builder.oid_count(), 0);
+        assert!(builder.config_commands().is_empty());
+        assert!(builder.restart_commands().is_empty());
     }
 
     #[test]
