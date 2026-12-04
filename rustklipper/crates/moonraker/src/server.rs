@@ -205,7 +205,18 @@ async fn serve_websocket(
             notification = connection.recv_notification() => {
                 match notification {
                     Ok(message) => websocket.send(Message::Text(message.into())).await?,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // Continuing after a lag silently drops state-changing
+                        // notifications. Close the stale connection so the
+                        // client can reconnect and obtain a fresh state snapshot.
+                        websocket.send(Message::Close(Some(
+                            hyper_tungstenite::tungstenite::protocol::CloseFrame {
+                                code: hyper_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Again,
+                                reason: "Notification backlog exceeded".into(),
+                            },
+                        ))).await?;
+                        break;
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -375,6 +386,40 @@ mod tests {
         websocket.close(None).await.unwrap();
         task.abort();
     }
+    #[tokio::test]
+    async fn websocket_disconnects_when_notification_backlog_is_lost() {
+        let router = JsonRpcRouter::new();
+        let manager = WebSocketManager::new();
+        let server = MoonrakerHttpServer::bind_with_websocket_manager(
+            "127.0.0.1:0".parse().unwrap(), Arc::new(router), Arc::clone(&manager),
+        ).await.unwrap();
+        let address = server.local_addr().unwrap();
+        let task = tokio::spawn(server.run());
+        let (mut websocket, _) = connect_async(format!("ws://{address}/websocket")).await.unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while manager.client_count() == 0 { tokio::task::yield_now().await; }
+        }).await.unwrap();
+
+        for sequence in 0..(NOTIFICATION_CAPACITY + 1) {
+            manager.notify_all("status_update", vec![json!({"sequence": sequence})]);
+        }
+
+        let message = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            websocket.next(),
+        ).await.unwrap().unwrap().unwrap();
+        let ClientMessage::Close(Some(frame)) = message else {
+            panic!("expected stale WebSocket connection to be closed");
+        };
+        assert_eq!(
+            frame.code,
+            tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Again,
+        );
+        websocket.close(None).await.unwrap();
+        task.abort();
+    }
+
     #[tokio::test]
     async fn websocket_receives_server_notifications() {
         let mut router = JsonRpcRouter::new();
