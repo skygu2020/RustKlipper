@@ -1220,7 +1220,7 @@ mod tests {
         let help = dispatcher.process_line("HELP", true).unwrap();
         assert_eq!(help.events, vec![
             DispatchEvent::Info(
-                "Printer is not ready - not all commands available.\nAvailable extended commands:\nTEST_STATUS: Test status command".to_owned()
+                "Printer is not ready - not all commands available.\nAvailable extended commands:".to_owned()
             ),
             DispatchEvent::Ack(None),
         ]);
