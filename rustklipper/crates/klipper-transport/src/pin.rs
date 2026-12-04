@@ -273,6 +273,28 @@ mod tests {
     }
 
     #[test]
+    fn rollback_does_not_resurrect_baseline_declarations_removed_by_another_owner() {
+        let mut resolver = PinResolver::new(true);
+        resolver.alias_pin("LED", "PA1").unwrap();
+        resolver.reserve_pin("PA2", "serial").unwrap();
+        let baseline = resolver.clone();
+
+        // Simulate the original owner being unloaded before this later
+        // transaction is rolled back.
+        resolver.aliases.remove("LED");
+        resolver.reserved.remove("PA2");
+        resolver.alias_pin("FAN", "PA3").unwrap();
+        resolver.reserve_pin("PA4", "fan").unwrap();
+
+        resolver.rollback_declarations_since(&baseline);
+
+        assert!(!resolver.aliases().contains_key("LED"));
+        assert!(!resolver.reserved().contains_key("PA2"));
+        assert!(!resolver.aliases().contains_key("FAN"));
+        assert!(!resolver.reserved().contains_key("PA4"));
+    }
+
+    #[test]
     fn aliases_rewrite_pin_fields_and_keep_prefixes() {
         let mut resolver = PinResolver::new(true);
         resolver.alias_pin("LED", "PA1").unwrap();
