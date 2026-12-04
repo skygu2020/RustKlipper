@@ -451,7 +451,6 @@ mod tests {
             frame.code,
             tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Again,
         );
-        websocket.close(None).await.unwrap();
         task.abort();
     }
 
