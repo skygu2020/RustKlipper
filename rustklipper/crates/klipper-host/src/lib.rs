@@ -287,6 +287,8 @@ pub enum PrinterError {
     AnalogInScaleOverflow { sample_count: u8, adc_max: u16 },
     #[error("failed to read MCU '{mcu}' identify constant '{constant}': {message}")]
     McuIdentifyConstant { mcu: String, constant: String, message: String },
+    #[error("invalid temperature sensor sampling window: {message}")]
+    InvalidTemperatureWindow { message: String },
 }
 
 type ComponentFactory = Arc<
@@ -2997,9 +2999,7 @@ impl Printer {
     ) -> Result<(u64, Arc<temperature::TemperatureSensorRuntime>), PrinterError> {
         let runtime = Arc::new(
             temperature::TemperatureSensorRuntime::new(window_size)
-                .map_err(|error| PrinterError::McuIdentifyConstant {
-                    mcu: mcu.trim().to_owned(),
-                    constant: "temperature sensor".to_owned(),
+                .map_err(|error| PrinterError::InvalidTemperatureWindow {
                     message: error.to_string(),
                 })?,
         );
