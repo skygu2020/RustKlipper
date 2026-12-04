@@ -2773,14 +2773,14 @@ mod tests {
 
     #[test]
     fn recursive_lists_match_upstream_nesting_empty_group_and_count_semantics() {
-        let config = ConfigDocument::parse("[probe]\nvalues = 1, 2; 3, 4;; 5, 6\ntriple = 1|2,3;4|5,6\nempty =\n").unwrap();
+        let config = ConfigDocument::parse("[probe]\nvalues = 1, 2; 3, 4;; 5, 6\ntriple = 1,2|3,4;5,6|7,8\nempty =\n").unwrap();
         assert_eq!(config.get_lists_recursive("probe", "values", &[',', ';'], Some(2),
             |v| v.parse::<i32>().map_err(|e| e.to_string())).unwrap(), ConfigList::Nested(vec![
                 ConfigList::Values(vec![1, 2]), ConfigList::Values(vec![3, 4]), ConfigList::Values(vec![5, 6]) ]));
         assert_eq!(config.get_lists_recursive("probe", "triple", &[',', '|', ';'], Some(2),
             |v| v.parse::<i32>().map_err(|e| e.to_string())).unwrap(), ConfigList::Nested(vec![
-                ConfigList::Nested(vec![ConfigList::Values(vec![1]), ConfigList::Values(vec![2, 3])]),
-                ConfigList::Nested(vec![ConfigList::Values(vec![4]), ConfigList::Values(vec![5, 6])]) ]));
+                ConfigList::Nested(vec![ConfigList::Values(vec![1, 2]), ConfigList::Values(vec![3, 4])]),
+                ConfigList::Nested(vec![ConfigList::Values(vec![5, 6]), ConfigList::Values(vec![7, 8])]) ]));
         assert_eq!(config.get_lists_recursive("probe", "empty", &[',', ';'], Some(0),
             |v| v.parse::<i32>().map_err(|e| e.to_string())).unwrap(), ConfigList::Nested(vec![]));
         assert!(matches!(config.get_lists_recursive("probe", "values", &[',', ';'], Some(3),
