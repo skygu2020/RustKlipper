@@ -435,6 +435,51 @@ impl HeaterController {
         }
     }
 
+    /// Convert a sensor sample's MCU clock into print-time seconds and
+    /// schedule the resulting PWM update at an explicit Klipper print time.
+    ///
+    /// The caller supplies the output print time (normally from the toolhead's
+    /// move-time allocator); it is deliberately not guessed from the ADC
+    /// report's older sample timestamp.
+    pub fn update_and_queue_at_print_time_with_shutdown(
+        &mut self,
+        printer: &crate::Printer,
+        mcus: &McuRegistry,
+        output: &HeaterOutputPin,
+        sample_clock: u32,
+        schedule_print_time: f64,
+        temperature: f64,
+    ) -> Result<HeaterOutput, HeaterRuntimeError> {
+        let timestamp = match mcus.clock32_to_print_time(&output.mcu, sample_clock) {
+            Ok(timestamp) => timestamp,
+            Err(error) => {
+                printer.invoke_shutdown(format!(
+                    "Heater MCU clock conversion failed: {error}"
+                ));
+                return Err(HeaterRuntimeError::Mcu(error));
+            }
+        };
+        let schedule_clock = match mcus.print_time_to_clock32(
+            &output.mcu, schedule_print_time,
+        ) {
+            Ok(clock) => clock,
+            Err(error) => {
+                printer.invoke_shutdown(format!(
+                    "Heater PWM schedule clock conversion failed: {error}"
+                ));
+                return Err(HeaterRuntimeError::Mcu(error));
+            }
+        };
+        self.update_and_queue_with_shutdown(
+            printer,
+            mcus,
+            output,
+            timestamp,
+            temperature,
+            schedule_clock,
+        )
+    }
+
     /// Run heater feedback, schedule the output, and transition the printer
     /// to shutdown on any feedback or MCU scheduling failure.
     ///
