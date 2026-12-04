@@ -325,6 +325,34 @@ impl ConfigDocument {
     }
 
     /// Read a finite float with an optional fallback and inclusive bounds.
+    /// Read a finite float with inclusive and exclusive bounds.
+    pub fn get_f64_constrained(
+        &self, section: &str, option: &str, default: Option<f64>,
+        min: Option<f64>, max: Option<f64>, above: Option<f64>, below: Option<f64>,
+    ) -> Result<f64, ConfigValueError> {
+        let Some(raw) = self.get(section, option) else {
+            return default.ok_or_else(|| ConfigValueError::Missing {
+                section: section.to_owned(), option: option.to_owned(),
+            });
+        };
+        let value = raw.parse::<f64>().ok().filter(|value| value.is_finite())
+            .ok_or_else(|| ConfigValueError::Invalid {
+                section: section.to_owned(), option: option.to_owned(),
+                value: raw.to_owned(), expected: "finite number",
+            })?;
+        let valid = !min.is_some_and(|bound| value < bound)
+            && !max.is_some_and(|bound| value > bound)
+            && !above.is_some_and(|bound| value <= bound)
+            && !below.is_some_and(|bound| value >= bound);
+        if !valid {
+            return Err(ConfigValueError::Invalid {
+                section: section.to_owned(), option: option.to_owned(),
+                value: raw.to_owned(), expected: "number within configured inclusive/exclusive bounds",
+            });
+        }
+        Ok(value)
+    }
+
     pub fn get_f64_bounded(
         &self, section: &str, option: &str, default: Option<f64>,
         min: Option<f64>, max: Option<f64>,
@@ -381,6 +409,98 @@ impl ConfigDocument {
             }
         }
         Ok(values)
+    }
+
+    /// Parse a string list, using the supplied fallback when the option is absent.
+    pub fn get_list_default(
+        &self, section: &str, option: &str, default: Option<Vec<String>>,
+        separator: char, count: Option<usize>,
+    ) -> Result<Vec<String>, ConfigValueError> {
+        if self.get(section, option).is_none() {
+            let values = default.ok_or_else(|| ConfigValueError::Missing {
+                section: section.to_owned(), option: option.to_owned(),
+            })?;
+            if let Some(expected) = count {
+                if values.len() != expected {
+                    return Err(ConfigValueError::ElementCount {
+                        section: section.to_owned(), option: option.to_owned(),
+                        expected, actual: values.len(),
+                    });
+                }
+            }
+            return Ok(values);
+        }
+        self.get_list(section, option, separator, count)
+    }
+
+    /// Parse an integer list with an optional fallback.
+    pub fn get_i64_list_default(
+        &self, section: &str, option: &str, default: Option<Vec<i64>>,
+        separator: char, count: Option<usize>,
+    ) -> Result<Vec<i64>, ConfigValueError> {
+        if self.get(section, option).is_none() {
+            let values = default.ok_or_else(|| ConfigValueError::Missing {
+                section: section.to_owned(), option: option.to_owned(),
+            })?;
+            if let Some(expected) = count {
+                if values.len() != expected {
+                    return Err(ConfigValueError::ElementCount {
+                        section: section.to_owned(), option: option.to_owned(),
+                        expected, actual: values.len(),
+                    });
+                }
+            }
+            return Ok(values);
+        }
+        self.get_i64_list(section, option, separator, count)
+    }
+
+    /// Parse a finite float list with an optional fallback.
+    pub fn get_f64_list_default(
+        &self, section: &str, option: &str, default: Option<Vec<f64>>,
+        separator: char, count: Option<usize>,
+    ) -> Result<Vec<f64>, ConfigValueError> {
+        if self.get(section, option).is_none() {
+            let values = default.ok_or_else(|| ConfigValueError::Missing {
+                section: section.to_owned(), option: option.to_owned(),
+            })?;
+            if values.iter().any(|value| !value.is_finite()) {
+                return Err(ConfigValueError::Invalid {
+                    section: section.to_owned(), option: option.to_owned(),
+                    value: format!("{values:?}"), expected: "finite number list",
+                });
+            }
+            if let Some(expected) = count {
+                if values.len() != expected {
+                    return Err(ConfigValueError::ElementCount {
+                        section: section.to_owned(), option: option.to_owned(),
+                        expected, actual: values.len(),
+                    });
+                }
+            }
+            return Ok(values);
+        }
+        self.get_f64_list(section, option, separator, count)
+    }
+
+    /// Resolve an integer option through an explicit integer choice table.
+    pub fn get_i64_choice<T: Clone>(
+        &self, section: &str, option: &str, choices: &[(i64, T)], default: Option<i64>,
+    ) -> Result<T, ConfigValueError> {
+        let value = match self.get(section, option) {
+            Some(raw) => raw.parse::<i64>().map_err(|_| ConfigValueError::Invalid {
+                section: section.to_owned(), option: option.to_owned(),
+                value: raw.to_owned(), expected: "integer choice",
+            })?,
+            None => default.ok_or_else(|| ConfigValueError::Missing {
+                section: section.to_owned(), option: option.to_owned(),
+            })?,
+        };
+        choices.iter().find(|(choice, _)| *choice == value).map(|(_, result)| result.clone())
+            .ok_or_else(|| ConfigValueError::Invalid {
+                section: section.to_owned(), option: option.to_owned(),
+                value: value.to_string(), expected: "one of the configured integer choices",
+            })
     }
 
     pub fn get_i64_list(&self, section: &str, option: &str, separator: char, count: Option<usize>)
@@ -2278,6 +2398,36 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+
+    #[test]
+    fn constrained_float_getter_supports_exclusive_bounds() {
+        let config = ConfigDocument::parse("[probe]\nvalue = 1.5\nedge = 2.0\n").unwrap();
+        assert_eq!(config.get_f64_constrained("probe", "value", None, Some(1.0), Some(2.0), Some(1.2), Some(1.8)).unwrap(), 1.5);
+        assert!(matches!(config.get_f64_constrained("probe", "edge", None, None, None, None, Some(2.0)), Err(ConfigValueError::Invalid { .. })));
+        assert!(matches!(config.get_f64_constrained("probe", "value", Some(9.0), None, None, Some(9.0), None), Err(ConfigValueError::Invalid { .. })));
+    }
+
+    #[test]
+    fn typed_list_getters_support_defaults_and_validate_default_counts() {
+        let config = ConfigDocument::parse("[probe]\nlabels = x, y\ncounts = 2, 3\nweights = 0.25, 0.75\n").unwrap();
+        assert_eq!(config.get_list_default("probe", "missing", Some(vec!["a".into(), "b".into()]), ',', Some(2)).unwrap(), vec!["a", "b"]);
+        assert_eq!(config.get_i64_list_default("probe", "missing", Some(vec![4, 5]), ',', Some(2)).unwrap(), vec![4, 5]);
+        assert_eq!(config.get_f64_list_default("probe", "missing", Some(vec![0.1, 0.9]), ',', Some(2)).unwrap(), vec![0.1, 0.9]);
+        assert_eq!(config.get_list_default("probe", "labels", None, ',', Some(2)).unwrap(), vec!["x", "y"]);
+        assert_eq!(config.get_i64_list_default("probe", "counts", None, ',', Some(2)).unwrap(), vec![2, 3]);
+        assert_eq!(config.get_f64_list_default("probe", "weights", None, ',', Some(2)).unwrap(), vec![0.25, 0.75]);
+        assert!(matches!(config.get_i64_list_default("probe", "missing", Some(vec![1]), ',', Some(2)), Err(ConfigValueError::ElementCount { .. })));
+        assert!(matches!(config.get_f64_list_default("probe", "missing", Some(vec![f64::NAN]), ',', None), Err(ConfigValueError::Invalid { .. })));
+    }
+
+    #[test]
+    fn integer_choice_getter_supports_numeric_keys_and_defaults() {
+        let config = ConfigDocument::parse("[probe]\nmode = 2\n").unwrap();
+        let choices = [(1, "slow"), (2, "fast")];
+        assert_eq!(config.get_i64_choice("probe", "mode", &choices, None).unwrap(), "fast");
+        assert_eq!(config.get_i64_choice("probe", "missing", &choices, Some(1)).unwrap(), "slow");
+        assert!(matches!(config.get_i64_choice("probe", "mode", &[(3, "other")], None), Err(ConfigValueError::Invalid { .. })));
+    }
 
     #[test]
     fn bounded_numeric_getters_apply_defaults_and_inclusive_limits() {
