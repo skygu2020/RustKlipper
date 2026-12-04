@@ -2895,6 +2895,68 @@ mod tests {
     }
 
     #[test]
+    fn typed_recursive_lists_cover_numeric_parsing_and_tracked_defaults() {
+        let config = ConfigDocument::parse(
+            "[probe]\\nints = 1, 2; 3, 4\\nfloats = 0.5, 1.5; 2.5, 3.5\\n"
+        ).unwrap();
+        assert_eq!(
+            config.get_i64_lists_recursive("probe", "ints", &[',', ';'], Some(2)).unwrap(),
+            ConfigList::Nested(vec![
+                ConfigList::Values(vec![1, 2]),
+                ConfigList::Values(vec![3, 4]),
+            ])
+        );
+        assert_eq!(
+            config.get_f64_lists_recursive("probe", "floats", &[',', ';'], Some(2)).unwrap(),
+            ConfigList::Nested(vec![
+                ConfigList::Values(vec![0.5, 1.5]),
+                ConfigList::Values(vec![2.5, 3.5]),
+            ])
+        );
+        let int_default = ConfigList::Nested(vec![ConfigList::Values(vec![7])]);
+        assert_eq!(
+            config.get_i64_lists_recursive_default(
+                "probe", "absent", Some(int_default.clone()), &[','], Some(2)
+            ).unwrap(),
+            int_default
+        );
+        let float_default = ConfigList::Values(vec![f64::NAN]);
+        assert!(config.get_f64_lists_recursive_default(
+            "probe", "absent", Some(float_default), &[','], Some(2)
+        ).unwrap().eq(&ConfigList::Values(vec![f64::NAN])) == false);
+
+        let tracker = ConfigUsageTracker::new();
+        let section = tracker.track_section(config.section("probe").unwrap());
+        assert_eq!(
+            section.get_i64_lists_recursive("ints", &[',', ';'], Some(2)).unwrap(),
+            ConfigList::Nested(vec![
+                ConfigList::Values(vec![1, 2]),
+                ConfigList::Values(vec![3, 4]),
+            ])
+        );
+        assert_eq!(
+            section.get_f64_lists_recursive("floats", &[',', ';'], Some(2)).unwrap(),
+            ConfigList::Nested(vec![
+                ConfigList::Values(vec![0.5, 1.5]),
+                ConfigList::Values(vec![2.5, 3.5]),
+            ])
+        );
+        assert_eq!(
+            section.get_i64_lists_recursive_with_default(
+                "absent_ints", Some(ConfigList::Values(vec![9])), &[','], Some(2)
+            ).unwrap(),
+            ConfigList::Values(vec![9])
+        );
+        assert_eq!(
+            section.get_f64_lists_recursive_with_default(
+                "absent_floats", Some(ConfigList::Values(vec![f64::INFINITY])), &[','], Some(2)
+            ).unwrap(),
+            ConfigList::Values(vec![f64::INFINITY])
+        );
+        assert!(tracker.unused_options(&config).is_empty());
+    }
+
+    #[test]
     fn constrained_float_getter_supports_exclusive_bounds() {
         let config = ConfigDocument::parse("[probe]\nvalue = 1.5\nedge = 2.0\n").unwrap();
         assert_eq!(config.get_f64_constrained("probe", "value", None, Some(1.0), Some(2.0), Some(1.2), Some(1.8)).unwrap(), 1.5);
