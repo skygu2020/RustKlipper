@@ -2722,6 +2722,31 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[test]
+    fn managed_clock_startup_reports_response_channel_disconnect() {
+        let printer = Printer::new();
+        let router = klipper_transport::ResponseRouter::new();
+        let waiter = router.register("uptime", None);
+        let waiter_id = router.claim_oldest("uptime", None).unwrap();
+        assert!(router.cancel_waiter("uptime", None, waiter_id));
+
+        printer.mcu_clock_startups.lock().unwrap().insert(
+            "mcu-channel-closed".to_owned(),
+            PendingMcuClockStartup {
+                queue_id: 1,
+                kind: McuClockWaitKind::Uptime,
+                deadline: mcu_startup_deadline(),
+                waiter,
+            },
+        );
+
+        let errors = printer.advance_mcu_clock_startups();
+
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].kind, McuStartupFailureKind::ResponseChannelDisconnected);
+        assert!(printer.mcu_clock_startups.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn managed_clock_startup_times_out_and_keeps_other_mcus_pending() {
         let printer = Printer::new();
         let router = klipper_transport::ResponseRouter::new();
