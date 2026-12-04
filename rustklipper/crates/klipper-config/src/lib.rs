@@ -1350,20 +1350,6 @@ impl<'a> TrackedConfigSection<'a> {
         Ok(value)
     }
 
-    pub fn get_bool(&self, option: &str) -> Result<bool, ConfigValueError> {
-        let value = self.get_required(option)?;
-        match value.to_ascii_lowercase().as_str() {
-            "1" | "yes" | "true" | "on" => Ok(true),
-            "0" | "no" | "false" | "off" => Ok(false),
-            _ => Err(ConfigValueError::Invalid {
-                section: self.section.name.clone(),
-                option: option.to_owned(),
-                value: value.to_owned(),
-                expected: "boolean",
-            }),
-        }
-    }
-
     /// Parse an integer option, or return a default without range validation.
     pub fn get_i64_with_default(
         &self, option: &str, default: Option<i64>, min: Option<i64>, max: Option<i64>,
