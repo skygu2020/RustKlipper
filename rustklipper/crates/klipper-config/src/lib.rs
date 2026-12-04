@@ -330,12 +330,9 @@ impl ConfigDocument {
         min: Option<f64>, max: Option<f64>,
     ) -> Result<f64, ConfigValueError> {
         let Some(raw) = self.get(section, option) else {
-            return default.filter(|value| value.is_finite()
-                && !min.is_some_and(|bound| *value < bound)
-                && !max.is_some_and(|bound| *value > bound))
-                .ok_or_else(|| ConfigValueError::Missing {
-                    section: section.to_owned(), option: option.to_owned(),
-                });
+            return default.ok_or_else(|| ConfigValueError::Missing {
+                section: section.to_owned(), option: option.to_owned(),
+            });
         };
         let value = raw.parse::<f64>().ok().filter(|value| value.is_finite())
             .ok_or_else(|| ConfigValueError::Invalid {
@@ -2289,7 +2286,7 @@ mod tests {
         assert_eq!(config.get_i64_bounded("stepper", "missing", Some(3), Some(1), Some(4)).unwrap(), 3);
         assert!(matches!(config.get_i64_bounded("stepper", "count", None, Some(5), None), Err(ConfigValueError::Invalid { .. })));
         assert_eq!(config.get_f64_bounded("stepper", "ratio", None, Some(0.0), Some(1.0)).unwrap(), 0.75);
-        assert_eq!(config.get_f64_bounded("stepper", "absent", Some(0.5), Some(0.0), Some(1.0)).unwrap(), 0.5);
+        assert_eq!(config.get_f64_bounded("stepper", "absent", Some(2.5), Some(0.0), Some(1.0)).unwrap(), 2.5);
         assert!(matches!(config.get_f64_bounded("stepper", "ratio", None, Some(0.8), None), Err(ConfigValueError::Invalid { .. })));
     }
 
@@ -2303,7 +2300,7 @@ mod tests {
     }
 
     #[test]
-    fn prefix_option_lookup_preserves_option_order_and_is_case_insensitive() {
+    fn prefix_option_lookup_preserves_option_order_and_matches_upstream_case_rules() {
         let config = ConfigDocument::parse("[stepper]\nposition_endstop = 1\nposition_min = 0\nrotation_distance = 40\nposition_max = 200\n").unwrap();
         assert_eq!(config.options_with_prefix("stepper", "position_"), vec!["position_endstop", "position_min", "position_max"]);
         assert_eq!(config.options_with_prefix("missing", "position_"), Vec::<&str>::new());
