@@ -345,6 +345,44 @@ mod tests {
     }
 
     #[test]
+    fn removing_reservation_owner_after_later_alias_removes_moved_reservation() {
+        let mut resolver = PinResolver::new(true);
+        let baseline_owner = resolver.clone();
+        resolver.reserve_pin("LED", "status_led").unwrap();
+        let after_owner = resolver.clone();
+
+        let baseline_alias = resolver.clone();
+        resolver.alias_pin("LED", "PA1").unwrap();
+        let after_alias = resolver.clone();
+
+        resolver.remove_declarations_between(&baseline_owner, &after_owner);
+        assert_eq!(resolver.aliases().get("LED").map(String::as_str), Some("PA1"));
+        assert!(!resolver.reserved().contains_key("LED"));
+        assert!(!resolver.reserved().contains_key("PA1"));
+
+        // The later alias can still be unloaded independently.
+        resolver.reserve_pin("PA2", "spi").unwrap();
+        resolver.remove_declarations_between(&baseline_alias, &after_alias);
+        assert!(!resolver.aliases().contains_key("LED"));
+        assert_eq!(resolver.reserved().get("PA2").map(String::as_str), Some("spi"));
+    }
+
+    #[test]
+    fn removing_later_alias_restores_earlier_symbolic_reservation() {
+        let mut resolver = PinResolver::new(true);
+        resolver.reserve_pin("LED", "status_led").unwrap();
+        let baseline_alias = resolver.clone();
+
+        resolver.alias_pin("LED", "PA1").unwrap();
+        let after_alias = resolver.clone();
+
+        resolver.remove_declarations_between(&baseline_alias, &after_alias);
+        assert!(!resolver.aliases().contains_key("LED"));
+        assert_eq!(resolver.reserved().get("LED").map(String::as_str), Some("status_led"));
+        assert!(!resolver.reserved().contains_key("PA1"));
+    }
+
+    #[test]
     fn aliases_rewrite_pin_fields_and_keep_prefixes() {
         let mut resolver = PinResolver::new(true);
         resolver.alias_pin("LED", "PA1").unwrap();
