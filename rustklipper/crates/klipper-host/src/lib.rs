@@ -2657,7 +2657,7 @@ mod tests {
             },
         );
 
-        printer.install_config(ConfigDocument::parse("[printer]\\n").unwrap());
+        printer.install_config(ConfigDocument::parse("[printer]\n").unwrap());
 
         assert!(printer.mcu_identify_startups.lock().unwrap().is_empty());
         assert!(printer.mcu_clock_startups.lock().unwrap().is_empty());
