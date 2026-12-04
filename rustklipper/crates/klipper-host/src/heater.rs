@@ -174,6 +174,8 @@ pub enum HeaterRuntimeError {
     Mcu(#[from] McuRegistryError),
     #[error("software PWM cycle_ticks must be nonzero")]
     InvalidPwmCycleTicks,
+    #[error("heater status publication failed: {0}")]
+    Status(#[from] crate::PrinterError),
     #[error("heater sensor fault: {source}")]
     SensorConversion(#[from] crate::temperature::TemperatureError),
     #[error("heater verification fault: {0}")]
@@ -834,6 +836,7 @@ pub struct HeaterRuntime {
     verifier: std::sync::Mutex<VerifyHeater>,
     sensor: std::sync::Arc<crate::temperature::TemperatureSensorRuntime>,
     output: HeaterOutputPin,
+    status_object: std::sync::Mutex<Option<String>>,
 }
 
 impl HeaterRuntime {
@@ -848,6 +851,7 @@ impl HeaterRuntime {
             verifier: std::sync::Mutex::new(verifier),
             sensor,
             output,
+            status_object: std::sync::Mutex::new(None),
         }
     }
 
@@ -870,9 +874,28 @@ impl HeaterRuntime {
         printer: &crate::Printer,
         object_name: impl Into<String>,
     ) -> Result<(), crate::PrinterError> {
+        let object_name = object_name.into();
         self.controller.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .register_status(printer, object_name)
+            .register_status(printer, object_name.clone())?;
+        *self.status_object.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(object_name);
+        Ok(())
+    }
+
+    fn publish_registered_status(
+        &self,
+        printer: &crate::Printer,
+    ) -> Result<(), crate::PrinterError> {
+        let object_name = self.status_object.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(object_name) = object_name {
+            self.controller.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .publish_status(printer, &object_name)?;
+        }
+        Ok(())
     }
 
     pub fn publish_status(
@@ -903,6 +926,9 @@ impl HeaterRuntime {
             self.verifier.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .reset();
+        }
+        if result.is_ok() {
+            self.publish_registered_status(printer)?;
         }
         result
     }
@@ -967,11 +993,13 @@ impl HeaterRuntime {
             return Err(HeaterRuntimeError::Verification(error));
         }
 
-        self.controller.lock()
+        let output = self.controller.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .update_and_queue_at_print_time_with_shutdown(
                 printer, mcus, &self.output, sample_clock, schedule_print_time, temperature,
-            )
+            )?;
+        self.publish_registered_status(printer)?;
+        Ok(output)
     }
 
     pub fn reset_feedback(&self) {
