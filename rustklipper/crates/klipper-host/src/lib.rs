@@ -13,7 +13,7 @@ pub mod heater;
 pub use temperature::{TemperatureError, TemperatureSample, TemperatureSensorRuntime, TemperatureSnapshot, TemperatureSampler, TemperatureTable, Thermistor};
 pub use heater::{
     HeaterConfig, HeaterControlConfig, HeaterController, HeaterError, HeaterOutput,
-    HeaterOutputPin, HeaterPwmKind, HeaterRuntimeError, HeaterStatus, PidConfig,
+    HeaterOutputPin, HeaterPwmKind, HeaterRuntime, HeaterRuntimeError, HeaterStatus, PidConfig,
     VerifyHeater, VerifyHeaterConfig, VerifyHeaterError, PID_PARAM_BASE,
 };
 pub use mcu_config::{
