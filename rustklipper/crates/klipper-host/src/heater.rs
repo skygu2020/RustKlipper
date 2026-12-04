@@ -168,8 +168,10 @@ struct PidState {
     kp: f64,
     ki: f64,
     kd: f64,
-    integral: f64,
-    last_temp: Option<f64>,
+    prev_temp: f64,
+    prev_temp_time: f64,
+    prev_temp_deriv: f64,
+    prev_temp_integ: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -191,8 +193,12 @@ impl HeaterController {
                     kp: gains.kp / PID_PARAM_BASE,
                     ki: gains.ki / PID_PARAM_BASE,
                     kd: gains.kd / PID_PARAM_BASE,
-                    integral: 0.0,
-                    last_temp: None,
+                    // Klipper initializes the derivative history at ambient
+                    // temperature and print-time zero.
+                    prev_temp: 25.0,
+                    prev_temp_time: 0.0,
+                    prev_temp_deriv: 0.0,
+                    prev_temp_integ: 0.0,
                 })
             }
             HeaterControlConfig::Watermark { max_delta } => {
@@ -201,7 +207,7 @@ impl HeaterController {
                 }
                 ControlState::Watermark(WatermarkState {
                     max_delta,
-                    heating: true,
+                    heating: false,
                 })
             }
         };
@@ -246,8 +252,10 @@ impl HeaterController {
         }
         self.target_temp = self.config.validate_target(target)?;
         if let ControlState::Pid(pid) = &mut self.control {
-            pid.integral = 0.0;
-            pid.last_temp = None;
+            pid.prev_temp = 25.0;
+            pid.prev_temp_time = 0.0;
+            pid.prev_temp_deriv = 0.0;
+            pid.prev_temp_integ = 0.0;
         }
         Ok(self.target_temp)
     }
@@ -291,33 +299,51 @@ impl HeaterController {
         };
         self.smoothed_temp = Some(smoothed);
 
-        let power = if self.target_temp <= 0.0 {
-            0.0
-        } else {
-            match &mut self.control {
-                ControlState::Pid(pid) => {
-                    let derivative = match (pid.last_temp, previous_time) {
-                        (Some(previous), Some(_)) if dt > 0.0 => (smoothed - previous) / dt,
-                        _ => 0.0,
-                    };
-                    let error = self.target_temp - smoothed;
-                    if previous_time.is_some() {
-                        pid.integral += error * dt;
-                    }
-                    // Anti-windup: integral contribution is bounded to the
-                    // available output range, matching Klipper's PID model.
-                    pid.integral = pid.integral.clamp(0.0, self.config.max_power / pid.ki);
-                    pid.last_temp = Some(smoothed);
-                    (pid.kp * error + pid.ki * pid.integral - pid.kd * derivative)
-                        .clamp(0.0, self.config.max_power)
+        // Match Klipper's ControlPID: the proportional and integral terms
+        // use the unsmoothed sensor value; derivative filtering is performed
+        // independently over smooth_time. Integral state is committed only
+        // when the unconstrained output is within the available power range.
+        let power = match &mut self.control {
+            ControlState::Pid(pid) => {
+                let time_diff = timestamp - pid.prev_temp_time;
+                let temp_diff = temperature - pid.prev_temp;
+                let derivative = if time_diff >= self.config.smooth_time {
+                    temp_diff / time_diff
+                } else {
+                    (pid.prev_temp_deriv * (self.config.smooth_time - time_diff)
+                        + temp_diff)
+                        / self.config.smooth_time
+                };
+                let error = self.target_temp - temperature;
+                let integral = (pid.prev_temp_integ + error * time_diff)
+                    .clamp(0.0, self.config.max_power / pid.ki);
+                let control = pid.kp * error + pid.ki * integral - pid.kd * derivative;
+                let bounded = control.clamp(0.0, self.config.max_power);
+
+                pid.prev_temp = temperature;
+                pid.prev_temp_time = timestamp;
+                pid.prev_temp_deriv = derivative;
+                if control == bounded {
+                    pid.prev_temp_integ = integral;
                 }
-                ControlState::Watermark(watermark) => {
-                    if smoothed >= self.target_temp + watermark.max_delta {
-                        watermark.heating = false;
-                    } else if smoothed <= self.target_temp - watermark.max_delta {
-                        watermark.heating = true;
-                    }
-                    if watermark.heating { self.config.max_power } else { 0.0 }
+                if self.target_temp <= 0.0 { 0.0 } else { bounded }
+            }
+            ControlState::Watermark(watermark) => {
+                if self.target_temp <= 0.0 {
+                    watermark.heating = false;
+                } else if watermark.heating
+                    && temperature >= self.target_temp + watermark.max_delta
+                {
+                    watermark.heating = false;
+                } else if !watermark.heating
+                    && temperature <= self.target_temp - watermark.max_delta
+                {
+                    watermark.heating = true;
+                }
+                if watermark.heating && self.target_temp > 0.0 {
+                    self.config.max_power
+                } else {
+                    0.0
                 }
             }
         };
@@ -385,10 +411,12 @@ impl HeaterController {
         self.last_power = 0.0;
         match &mut self.control {
             ControlState::Pid(pid) => {
-                pid.integral = 0.0;
-                pid.last_temp = None;
+                pid.prev_temp = 25.0;
+                pid.prev_temp_time = 0.0;
+                pid.prev_temp_deriv = 0.0;
+                pid.prev_temp_integ = 0.0;
             }
-            ControlState::Watermark(watermark) => watermark.heating = true,
+            ControlState::Watermark(watermark) => watermark.heating = false,
         }
     }
 
