@@ -27,6 +27,10 @@ impl ConfigSection {
         Self { name, line, options: Vec::new(), index: HashMap::new() }
     }
 
+    pub fn name(&self) -> &str { &self.name }
+
+    pub fn line(&self) -> usize { self.line }
+
     fn set(&mut self, name: String, value: String, line: usize) {
         let key = name.to_ascii_lowercase();
         if let Some(&index) = self.index.get(&key) {
