@@ -9,7 +9,7 @@ pub mod klippy_api;
 pub mod mcu;
 pub mod mcu_config;
 pub use mcu_config::{HostMcuConfigBuilder, McuObjectConfigError, MAX_MCU_SCHEDULE_TICKS};
-pub use mcu::{McuPollBatch, McuPollError, McuRegistry, McuRegistryError, McuSessionEvent};
+pub use mcu::{McuAnalogInDecodeError, McuAnalogInReport, McuAnalogInSample, McuPollBatch, McuPollError, McuRegistry, McuRegistryError, McuSessionEvent};
 pub use klipper_transport::McuStartupStage;
 mod reactor;
 pub use reactor::{Completion, CompletionCancelled, Reactor, ReactorError, TaskId};
