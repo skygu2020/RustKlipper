@@ -26,11 +26,10 @@ const MAX_JSON_RPC_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WEBSOCKET_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
 
 fn websocket_config() -> hyper_tungstenite::tungstenite::protocol::WebSocketConfig {
-    hyper_tungstenite::tungstenite::protocol::WebSocketConfig {
-        max_message_size: Some(MAX_WEBSOCKET_MESSAGE_BYTES),
-        max_frame_size: Some(MAX_WEBSOCKET_MESSAGE_BYTES),
-        ..Default::default()
-    }
+    let mut config = hyper_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+    config.max_message_size = Some(MAX_WEBSOCKET_MESSAGE_BYTES);
+    config.max_frame_size = Some(MAX_WEBSOCKET_MESSAGE_BYTES);
+    config
 }
 
 /// Moonraker HTTP/WebSocket API listener.
