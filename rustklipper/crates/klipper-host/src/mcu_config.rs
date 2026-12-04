@@ -200,8 +200,8 @@ impl HostMcuConfigBuilder {
         name: impl Into<String>,
         pin: impl Into<String>,
         cycle_ticks: u32,
-        start_value: u16,
-        shutdown_value: u16,
+        start_value: u8,
+        shutdown_value: u8,
         max_duration_ticks: u32,
         restart_clock: u32,
     ) -> Result<u8, McuObjectConfigError> {
