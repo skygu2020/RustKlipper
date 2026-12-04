@@ -1843,6 +1843,150 @@ mod async_stream_tests {
     }
 
     #[tokio::test]
+    async fn remote_method_registration_sends_template_notifications_to_registered_client() {
+        let dispatcher = std::sync::Arc::new(KlippyApiDispatcher::new());
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_dispatcher = dispatcher.clone();
+        let server_task = tokio::spawn(async move {
+            serve_async_stream(&mut server, &server_dispatcher).await
+        });
+
+        let registration = KlippyApiCodec::encode(&json!({
+            "id": 41,
+            "method": "register_remote_method",
+            "params": {
+                "remote_method": "notify_test",
+                "response_template": {
+                    "method": "remote_event",
+                    "source": "host"
+                }
+            }
+        })).unwrap();
+        client.write_all(&registration).await.unwrap();
+
+        let mut decoder = KlippyApiCodec::default();
+        let mut received = Vec::<Value>::new();
+        while !received.iter().any(|message| message["id"] == 41) {
+            let mut chunk = [0u8; 256];
+            let count = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.read(&mut chunk)
+            ).await.unwrap().unwrap();
+            assert_ne!(count, 0);
+            received.extend(decoder.push(&chunk[..count]).unwrap());
+        }
+        assert!(received.iter().any(|message| message["result"] == json!({})));
+
+        dispatcher.call_remote_method("notify_test", json!({
+            "temperature": 215.5,
+            "active": true
+        })).unwrap();
+
+        let notification = loop {
+            let mut chunk = [0u8; 256];
+            let count = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.read(&mut chunk)
+            ).await.unwrap().unwrap();
+            assert_ne!(count, 0);
+            if let Some(message) = decoder.push(&chunk[..count]).unwrap().into_iter()
+                .find(|message| message["method"] == "remote_event")
+            {
+                break message;
+            }
+        };
+        assert_eq!(notification, json!({
+            "method": "remote_event",
+            "source": "host",
+            "params": {
+                "temperature": 215.5,
+                "active": true
+            }
+        }));
+
+        client.shutdown().await.unwrap();
+        server_task.await.unwrap().unwrap();
+        assert!(dispatcher.call_remote_method("notify_test", json!({})).is_err());
+    }
+
+    #[tokio::test]
+    async fn remote_method_registrations_are_isolated_between_connections() {
+        let dispatcher = std::sync::Arc::new(KlippyApiDispatcher::new());
+        let (mut first_client, mut first_server) = tokio::io::duplex(4096);
+        let (mut second_client, mut second_server) = tokio::io::duplex(4096);
+        let first_dispatcher = dispatcher.clone();
+        let second_dispatcher = dispatcher.clone();
+        let first_task = tokio::spawn(async move {
+            serve_async_stream(&mut first_server, &first_dispatcher).await
+        });
+        let second_task = tokio::spawn(async move {
+            serve_async_stream(&mut second_server, &second_dispatcher).await
+        });
+
+        for (client, id, source) in [
+            (&mut first_client, 51, "first"),
+            (&mut second_client, 52, "second"),
+        ] {
+            client.write_all(&KlippyApiCodec::encode(&json!({
+                "id": id,
+                "method": "register_remote_method",
+                "params": {
+                    "remote_method": "shared_name",
+                    "response_template": { "method": "remote_event", "source": source }
+                }
+            })).unwrap()).await.unwrap();
+        }
+
+        // Drain registration acknowledgements before publishing the event.
+        let mut first_decoder = KlippyApiCodec::default();
+        let mut second_decoder = KlippyApiCodec::default();
+        for (client, decoder, id) in [
+            (&mut first_client, &mut first_decoder, 51),
+            (&mut second_client, &mut second_decoder, 52),
+        ] {
+            let mut found = false;
+            while !found {
+                let mut chunk = [0u8; 256];
+                let count = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    client.read(&mut chunk)
+                ).await.unwrap().unwrap();
+                assert_ne!(count, 0);
+                found = decoder.push(&chunk[..count]).unwrap().iter()
+                    .any(|message| message["id"] == id);
+            }
+        }
+
+        dispatcher.call_remote_method("shared_name", json!({"value": 7})).unwrap();
+        for (client, decoder, expected_source) in [
+            (&mut first_client, &mut first_decoder, "first"),
+            (&mut second_client, &mut second_decoder, "second"),
+        ] {
+            let notification = loop {
+                let mut chunk = [0u8; 256];
+                let count = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    client.read(&mut chunk)
+                ).await.unwrap().unwrap();
+                assert_ne!(count, 0);
+                if let Some(message) = decoder.push(&chunk[..count]).unwrap().into_iter()
+                    .find(|message| message["method"] == "remote_event")
+                {
+                    break message;
+                }
+            };
+            assert_eq!(notification["source"], expected_source);
+            assert_eq!(notification["params"], json!({"value": 7}));
+        }
+
+        first_client.shutdown().await.unwrap();
+        second_client.shutdown().await.unwrap();
+        first_task.await.unwrap().unwrap();
+        second_task.await.unwrap().unwrap();
+        assert!(dispatcher.call_remote_method("shared_name", json!({})).is_err());
+    }
+
+    #[tokio::test]
     async fn subscribed_client_receives_gcode_script_output_notifications() {
         let dispatcher = std::sync::Arc::new(KlippyApiDispatcher::new());
         let printer = std::sync::Arc::new(crate::Printer::new());
