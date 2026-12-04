@@ -140,10 +140,12 @@ enum McuClockWaitKind {
 struct McuStartupQueueConfig {
     uptime_queue_id: u64,
     periodic_clock_queue_id: u64,
+    session: Option<Arc<Mutex<klipper_transport::ReliableSerialSession>>>,
 }
 
 struct PendingMcuClockStartup {
     queue_id: u64,
+    session: Option<Arc<Mutex<klipper_transport::ReliableSerialSession>>>,
     kind: McuClockWaitKind,
     deadline: std::time::Instant,
     waiter: klipper_transport::ResponseWaiter,
@@ -157,6 +159,7 @@ enum McuConfigWaitKind {
 
 struct PendingMcuConfigStartup {
     queue_id: u64,
+    session: Option<Arc<Mutex<klipper_transport::ReliableSerialSession>>>,
     firmware_restart: bool,
     kind: McuConfigWaitKind,
     deadline: std::time::Instant,
@@ -1993,6 +1996,9 @@ impl Printer {
         if normalized.is_empty() {
             return Err(McuRegistryError::EmptyName);
         }
+        let session = self.mcus.session_handle(normalized).ok_or_else(|| {
+            McuRegistryError::SessionNotFound { name: normalized.to_owned() }
+        })?;
         {
             let mut pending = self.mcu_identify_startups.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2005,6 +2011,7 @@ impl Printer {
             pending.insert(normalized.to_owned(), McuStartupQueueConfig {
                 uptime_queue_id,
                 periodic_clock_queue_id,
+                session: Some(session.clone()),
             });
         }
         if let Err(error) = self.mcus.start_identify(normalized, identify_queue_id, identify_chunk_size) {
@@ -2012,6 +2019,10 @@ impl Printer {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(normalized);
             return Err(error);
+        }
+        if !self.mcus.is_session_handle_current(normalized, &session) {
+            self.clear_mcu_startup_for(normalized);
+            return Err(McuRegistryError::SessionNotFound { name: normalized.to_owned() });
         }
         Ok(())
     }
@@ -2070,6 +2081,9 @@ impl Printer {
         if normalized.is_empty() {
             return Err(McuRegistryError::EmptyName);
         }
+        let session = self.mcus.session_handle(normalized).ok_or_else(|| {
+            McuRegistryError::SessionNotFound { name: normalized.to_owned() }
+        })?;
         let mut pending = self.mcu_clock_startups
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2081,8 +2095,12 @@ impl Printer {
         }
         self.mcus.set_periodic_clock_queue_id(normalized, periodic_clock_queue_id)?;
         let waiter = self.mcus.start_clock_calibration(normalized, uptime_queue_id)?;
+        if !self.mcus.is_session_handle_current(normalized, &session) {
+            return Err(McuRegistryError::SessionNotFound { name: normalized.to_owned() });
+        }
         pending.insert(normalized.to_owned(), PendingMcuClockStartup {
             queue_id: uptime_queue_id,
+            session: Some(session),
             kind: McuClockWaitKind::Uptime,
             deadline: mcu_startup_deadline(),
             waiter,
@@ -2162,6 +2180,9 @@ impl Printer {
                 message: "config handshake must be at AwaitingInitialResponse".to_owned(),
             });
         }
+        let session = self.mcus.session_handle(normalized).ok_or_else(|| {
+            McuRegistryError::SessionNotFound { name: normalized.to_owned() }
+        })?;
         let mut pending = self.mcu_config_startups.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.contains_key(normalized) {
@@ -2173,6 +2194,9 @@ impl Printer {
         let waiter = self.mcus.with_session(normalized, |session| {
             session.begin_config_handshake(queue_id)
         });
+        if !self.mcus.is_session_handle_current(normalized, &session) {
+            return Err(McuRegistryError::SessionNotFound { name: normalized.to_owned() });
+        }
         let waiter = match waiter {
             Some(Ok(waiter)) => waiter,
             Some(Err(error)) => return Err(McuRegistryError::SessionOperation {
@@ -2184,6 +2208,7 @@ impl Printer {
         };
         pending.insert(normalized.to_owned(), PendingMcuConfigStartup {
             queue_id,
+            session: Some(session),
             firmware_restart,
             kind: McuConfigWaitKind::Initial,
             deadline: mcu_startup_deadline(),
@@ -2207,6 +2232,11 @@ impl Printer {
             let Some(mut current) = self.mcu_config_startups.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&name) else { continue; };
+            if current.session.as_ref().is_some_and(|session| {
+                !self.mcus.is_session_handle_current(&name, session)
+            }) {
+                continue;
+            }
             let response = match current.waiter.try_recv() {
                 Ok(Some(response)) => response,
                 Ok(None) => {
@@ -2356,6 +2386,11 @@ impl Printer {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&name) else { continue; };
+            if current.session.as_ref().is_some_and(|session| {
+                !self.mcus.is_session_handle_current(&name, session)
+            }) {
+                continue;
+            }
             let response = match current.waiter.try_recv() {
                 Ok(Some(response)) => response,
                 Ok(None) => {
@@ -2385,6 +2420,7 @@ impl Printer {
                     &name, current.queue_id, response,
                 ).map(|waiter| Some(PendingMcuClockStartup {
                     queue_id: current.queue_id,
+                    session: current.session.clone(),
                     kind: McuClockWaitKind::Clock,
                     deadline: mcu_startup_deadline(),
                     waiter,
@@ -2393,6 +2429,7 @@ impl Printer {
                     &name, current.queue_id, response,
                 ).map(|waiter| waiter.map(|waiter| PendingMcuClockStartup {
                     queue_id: current.queue_id,
+                    session: current.session.clone(),
                     kind: McuClockWaitKind::Clock,
                     deadline: mcu_startup_deadline(),
                     waiter,
@@ -2745,6 +2782,7 @@ mod tests {
             "mcu-channel-closed".to_owned(),
             PendingMcuClockStartup {
                 queue_id: 1,
+                session: None,
                 kind: McuClockWaitKind::Uptime,
                 deadline: mcu_startup_deadline(),
                 waiter,
@@ -2769,6 +2807,7 @@ mod tests {
             "mcu-expired".to_owned(),
             PendingMcuClockStartup {
                 queue_id: 1,
+                session: None,
                 kind: McuClockWaitKind::Uptime,
                 deadline: std::time::Instant::now() - std::time::Duration::from_millis(1),
                 waiter: expired_waiter,
@@ -2778,6 +2817,7 @@ mod tests {
             "mcu-active".to_owned(),
             PendingMcuClockStartup {
                 queue_id: 2,
+                session: None,
                 kind: McuClockWaitKind::Uptime,
                 deadline: mcu_startup_deadline(),
                 waiter: active_waiter,
@@ -2817,6 +2857,7 @@ mod tests {
             "mcu-config-timeout".to_owned(),
             PendingMcuConfigStartup {
                 queue_id: 7,
+                session: None,
                 firmware_restart: false,
                 kind: McuConfigWaitKind::Initial,
                 deadline: std::time::Instant::now() - std::time::Duration::from_millis(1),
@@ -2844,7 +2885,7 @@ mod tests {
         let printer = Printer::new();
         printer.mcu_identify_startups.lock().unwrap().insert(
             "mcu".to_owned(),
-            McuStartupQueueConfig { uptime_queue_id: 2, periodic_clock_queue_id: 3 },
+            McuStartupQueueConfig { uptime_queue_id: 2, periodic_clock_queue_id: 3, session: None },
         );
         let router = klipper_transport::ResponseRouter::new();
         let clock_waiter = router.register("uptime", None);
@@ -2852,6 +2893,7 @@ mod tests {
             "mcu".to_owned(),
             PendingMcuClockStartup {
                 queue_id: 2,
+                session: None,
                 kind: McuClockWaitKind::Uptime,
                 deadline: mcu_startup_deadline(),
                 waiter: clock_waiter,
@@ -2873,15 +2915,15 @@ mod tests {
         let mcu_b_waiter = router.register("uptime", None);
         printer.mcu_clock_startups.lock().unwrap().insert(
             "mcu-a".to_owned(),
-            PendingMcuClockStartup { queue_id: 1, kind: McuClockWaitKind::Uptime, deadline: mcu_startup_deadline(), waiter: mcu_a_waiter },
+            PendingMcuClockStartup { queue_id: 1, session: None, kind: McuClockWaitKind::Uptime, deadline: mcu_startup_deadline(), waiter: mcu_a_waiter },
         );
         printer.mcu_clock_startups.lock().unwrap().insert(
             "mcu-b".to_owned(),
-            PendingMcuClockStartup { queue_id: 2, kind: McuClockWaitKind::Uptime, deadline: mcu_startup_deadline(), waiter: mcu_b_waiter },
+            PendingMcuClockStartup { queue_id: 2, session: None, kind: McuClockWaitKind::Uptime, deadline: mcu_startup_deadline(), waiter: mcu_b_waiter },
         );
         printer.mcu_identify_startups.lock().unwrap().insert(
             "mcu-a".to_owned(),
-            McuStartupQueueConfig { uptime_queue_id: 1, periodic_clock_queue_id: 3 },
+            McuStartupQueueConfig { uptime_queue_id: 1, periodic_clock_queue_id: 3, session: None },
         );
 
         printer.clear_mcu_startup_for("mcu-a");
