@@ -887,6 +887,26 @@ pub enum ConfigValidationError {
     UnknownOption { section: String, option: String },
 }
 
+/// A document-level tracked view, equivalent to Klipper ConfigWrapper navigation.
+pub struct TrackedConfigDocument<'a> { document: &'a ConfigDocument, tracker: &'a ConfigUsageTracker }
+
+impl<'a> TrackedConfigDocument<'a> {
+    /// Section lookup does not mark any option as used.
+    pub fn get_section(&self, name: &str) -> Option<TrackedConfigSection<'a>> {
+        self.document.section(name).map(|section| self.tracker.track_section(section))
+    }
+    pub fn section(&self, name: &str) -> Option<TrackedConfigSection<'a>> { self.get_section(name) }
+    pub fn has_section(&self, name: &str) -> bool { self.document.has_section(name) }
+    /// Matching sections retain their source order and share the same usage tracker.
+    pub fn get_prefix_sections(&self, prefix: &str) -> Vec<TrackedConfigSection<'a>> {
+        self.document.get_prefix_sections(prefix).into_iter()
+            .map(|section| self.tracker.track_section(section)).collect()
+    }
+    pub fn sections(&self) -> impl Iterator<Item = TrackedConfigSection<'a>> + '_ {
+        self.document.sections().iter().map(|section| self.tracker.track_section(section))
+    }
+}
+
 /// A section view that records option reads against a usage tracker.
 pub struct TrackedConfigSection<'a> {
     section: &'a ConfigSection,
@@ -1476,6 +1496,11 @@ impl ConfigUsageTracker {
         self.warnings
             .lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Create a tracked document view for section navigation and option reads.
+    pub fn track_document<'a>(&'a self, config: &'a ConfigDocument) -> TrackedConfigDocument<'a> {
+        TrackedConfigDocument { document: config, tracker: self }
     }
 
     pub fn track_section<'a>(
@@ -2727,6 +2752,23 @@ mod tests {
         assert_eq!(section.get_i64_lists("values", (';', ','), Some(2)).unwrap(),
             vec![vec![1, 2], vec![3, 4]]);
         assert!(tracker.unused_options(&config).is_empty());
+    }
+
+    #[test]
+    fn tracked_document_navigation_preserves_prefix_order_and_shared_usage() {
+        let config = ConfigDocument::parse("[printer]\nname = test\n[stepper_x]\nstep_pin = PA1\n[stepper_y]\nstep_pin = PA2\n[extruder]\nnozzle_diameter = 0.4\n").unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let document = tracker.track_document(&config);
+        assert!(document.has_section("printer"));
+        assert!(!document.has_section("missing"));
+        let printer = document.get_section("printer").unwrap();
+        assert_eq!(printer.name(), "printer");
+        assert_eq!(printer.get_required("name").unwrap(), "test");
+        let steppers = document.get_prefix_sections("stepper_");
+        assert_eq!(steppers.iter().map(|section| section.name()).collect::<Vec<_>>(), vec!["stepper_x", "stepper_y"]);
+        assert_eq!(steppers[0].get_required("step_pin").unwrap(), "PA1");
+        assert!(tracker.unused_options(&config).iter().any(|item| item.section == "stepper_y" && item.option == "step_pin"));
+        assert!(document.get_section("absent").is_none());
     }
 
     #[test]
