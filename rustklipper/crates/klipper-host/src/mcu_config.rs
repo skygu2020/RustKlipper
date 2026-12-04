@@ -238,6 +238,29 @@ mod tests {
     }
 
     #[test]
+    fn removing_earlier_component_delta_preserves_later_shared_builder_contributions() {
+        let baseline = HostMcuConfigBuilder::default();
+        let mut after_heater = baseline.clone();
+        assert_eq!(after_heater.allocate_oid("heater").unwrap(), 0);
+        after_heater.add_config_command("config_heater oid=0");
+        after_heater.add_restart_command("restart_heater oid=0");
+
+        let mut current = after_heater.clone();
+        assert_eq!(current.allocate_oid("fan").unwrap(), 1);
+        current.add_config_command("config_fan oid=1");
+        current.add_init_command("init_fan oid=1");
+
+        current.remove_contributions_between(&baseline, &after_heater);
+
+        assert_eq!(current.oid("heater"), None);
+        assert_eq!(current.oid("fan"), Some(1));
+        assert_eq!(current.oid_count(), 2);
+        assert_eq!(current.config_commands(), &["config_fan oid=1".to_owned()]);
+        assert!(current.restart_commands().is_empty());
+        assert_eq!(current.init_commands(), &["init_fan oid=1".to_owned()]);
+    }
+
+    #[test]
     fn builder_can_release_and_reallocate_component_oid() {
         let mut builder = HostMcuConfigBuilder::new(true);
         assert_eq!(builder.allocate_oid("heater").unwrap(), 0);
