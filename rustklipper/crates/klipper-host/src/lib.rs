@@ -3606,17 +3606,17 @@ mod tests {
     fn printer_gcode_status_commands_track_readiness_and_help() {
         let printer = Printer::new();
         printer
-            .register_gcode_command("base", "BASE_STATUS", true, Some("Base status"), |_| {
+            .register_gcode_command("BASE_STATUS", true, Some("Base status"), |_| {
                 Ok(Vec::new())
             })
             .unwrap();
         printer
-            .register_gcode_command("ready", "READY_STATUS", false, Some("Ready status"), |_| {
+            .register_gcode_command("READY_STATUS", false, Some("Ready status"), |_| {
                 Ok(Vec::new())
             })
             .unwrap();
         printer
-            .register_gcode_command("plain", "NO_STATUS_HELP", true, None, |_| {
+            .register_gcode_command("NO_STATUS_HELP", true, None, |_| {
                 Ok(Vec::new())
             })
             .unwrap();
