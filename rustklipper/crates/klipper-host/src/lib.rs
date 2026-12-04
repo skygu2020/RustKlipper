@@ -3614,7 +3614,12 @@ mod tests {
         );
         assert_eq!(
             printer.gcode_help(),
-            HashMap::from([("REPORT_STATUS".to_owned(), "Report status".to_owned())])
+            HashMap::from([
+                ("FIRMWARE_RESTART".to_owned(), "Restart firmware, host, and reload config".to_owned()),
+                ("RESTART".to_owned(), "Reload config file and restart host software".to_owned()),
+                ("STATUS".to_owned(), "Report the printer status".to_owned()),
+                ("REPORT_STATUS".to_owned(), "Report status".to_owned()),
+            ])
         );
 
         printer.set_ready();
@@ -3622,7 +3627,7 @@ mod tests {
             printer.registered_gcode_commands(),
             vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "MOVE".to_owned(), "REPORT_STATUS".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
         );
-        assert_eq!(printer.gcode_help().len(), 2);
+        assert_eq!(printer.gcode_help().len(), 5);
     }
 
     #[test]
