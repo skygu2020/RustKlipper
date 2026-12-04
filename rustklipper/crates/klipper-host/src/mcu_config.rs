@@ -21,6 +21,8 @@ pub enum McuObjectConfigError {
     InvalidPwmOnTicks { actual: u32, cycle: u32 },
     #[error("ADC sample_count must be nonzero")]
     InvalidAdcSampleCount,
+    #[error("ADC sample_ticks and rest_ticks must both be nonzero")]
+    InvalidAdcTiming,
     #[error("ADC bytes_per_report must be an even value in 2..=48; got {actual}")]
     InvalidAdcReportSize { actual: u8 },
     #[error("ADC minimum sample value {min} exceeds maximum {max}")]
@@ -219,6 +221,9 @@ impl HostMcuConfigBuilder {
     ) -> Result<u8, McuObjectConfigError> {
         if sample_count == 0 {
             return Err(McuObjectConfigError::InvalidAdcSampleCount);
+        }
+        if sample_ticks == 0 || rest_ticks == 0 {
+            return Err(McuObjectConfigError::InvalidAdcTiming);
         }
         if !(2..=48).contains(&bytes_per_report) || bytes_per_report % 2 != 0 {
             return Err(McuObjectConfigError::InvalidAdcReportSize { actual: bytes_per_report });
@@ -494,6 +499,7 @@ mod tests {
     fn analog_input_rejects_invalid_batch_parameters_without_allocating_oid() {
         let mut builder = HostMcuConfigBuilder::new(true);
         assert!(matches!(builder.add_analog_in("zero_samples", "PA0", 0, 1, 0, 1, 2, 0, 10, 1), Err(McuObjectConfigError::InvalidAdcSampleCount)));
+        assert!(matches!(builder.add_analog_in("zero_timing", "PA0", 0, 0, 1, 1, 2, 0, 10, 1), Err(McuObjectConfigError::InvalidAdcTiming)));
         assert!(matches!(builder.add_analog_in("bad_report", "PA0", 0, 1, 1, 1, 49, 0, 10, 1), Err(McuObjectConfigError::InvalidAdcReportSize { .. })));
         assert!(matches!(builder.add_analog_in("bad_range", "PA0", 0, 1, 1, 1, 2, 11, 10, 1), Err(McuObjectConfigError::InvalidAdcRange { .. })));
         assert_eq!(builder.oid_count(), 0);
