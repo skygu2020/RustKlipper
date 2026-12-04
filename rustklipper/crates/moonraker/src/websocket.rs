@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 /// Maximum number of queued server notifications retained for slow clients.
-const NOTIFICATION_CAPACITY: usize = 256;
+pub(crate) const NOTIFICATION_CAPACITY: usize = 256;
 
 /// Shared WebSocket client registry.
 pub struct WebSocketManager {
