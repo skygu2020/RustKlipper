@@ -527,6 +527,50 @@ impl Reactor {
         executed
     }
 
+    /// Cancel every pending task and prevent currently running periodic tasks
+    /// from being rescheduled when their callbacks return.
+    ///
+    /// Cancellation hooks are invoked after releasing the scheduler lock, so
+    /// completion waiters are woken without running user-visible work inside a
+    /// critical section. The reactor remains reusable after this operation.
+    ///
+    /// Returns the number of tasks newly cancelled by this call.
+    pub fn clear(&self) -> usize {
+        let (cancelled, hooks) = {
+            let mut state = self.state.lock().expect("reactor lock poisoned");
+            let mut cancelled = 0usize;
+            let mut hooks = Vec::new();
+
+            let pending_ids: Vec<_> = state.tasks.keys().copied().collect();
+            for id in pending_ids {
+                state.tasks.remove(&id);
+                cancelled += 1;
+                if let Some(hook) = state.cancel_hooks.remove(&id) {
+                    hooks.push(hook);
+                }
+            }
+
+            let running_ids: Vec<_> = state.running.iter().copied().collect();
+            for id in running_ids {
+                if state.cancelled.insert(id) {
+                    cancelled += 1;
+                }
+                if let Some(hook) = state.cancel_hooks.remove(&id) {
+                    hooks.push(hook);
+                }
+            }
+
+            state.queue.clear();
+            (cancelled, hooks)
+        };
+
+        for hook in hooks {
+            hook();
+        }
+        self.wake.notify_all();
+        cancelled
+    }
+
     /// Return the earliest pending deadline, discarding cancelled queue entries.
     pub fn next_deadline(&self) -> Option<Instant> {
         let mut state = self.state.lock().expect("reactor lock poisoned");
@@ -1137,6 +1181,66 @@ mod tests {
         });
         assert_eq!(reactor.run_due(Instant::now() + Duration::from_secs(1)), 1);
         assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn clear_cancels_pending_tasks_and_completions_and_keeps_reactor_reusable() {
+        let reactor = Reactor::new();
+        let callback_count = Arc::new(AtomicUsize::new(0));
+        let observed = callback_count.clone();
+        reactor.register_callback(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        });
+        let (_, completion) = reactor.register_callback_with_completion(|_| 42usize);
+        reactor.register_timer_at(Instant::now() + Duration::from_secs(60), |_| None);
+
+        assert_eq!(reactor.clear(), 3);
+        assert_eq!(reactor.clear(), 0);
+        assert_eq!(reactor.pending_tasks(), 0);
+        assert!(completion.is_cancelled());
+        assert_eq!(completion.wait(), Err(CompletionCancelled));
+        assert_eq!(reactor.run_due(Instant::now() + Duration::from_secs(120)), 0);
+        assert_eq!(callback_count.load(Ordering::SeqCst), 0);
+
+        reactor.register_callback({
+            let observed = callback_count.clone();
+            move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        assert_eq!(reactor.run_due(Instant::now() + Duration::from_secs(1)), 1);
+        assert_eq!(callback_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn clear_cancels_running_completion_without_rescheduling_callback() {
+        use std::sync::mpsc;
+
+        let reactor = Arc::new(Reactor::new());
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (id, completion) = reactor.register_callback_with_completion(move |_| {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            123usize
+        });
+
+        let dispatch_reactor = reactor.clone();
+        let dispatch = std::thread::spawn(move || {
+            dispatch_reactor.run_due(Instant::now() + Duration::from_secs(1))
+        });
+        started_rx.recv().unwrap();
+
+        assert_eq!(reactor.clear(), 1);
+        assert!(completion.is_cancelled());
+        assert_eq!(completion.wait(), Err(CompletionCancelled));
+
+        release_tx.send(()).unwrap();
+        assert_eq!(dispatch.join().unwrap(), 1);
+        assert_eq!(completion.result(), None);
+        assert_eq!(reactor.pending_tasks(), 0);
+        assert!(!reactor.unregister(id));
+        assert_eq!(reactor.clear(), 0);
     }
 
     #[test]
