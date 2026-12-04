@@ -355,6 +355,20 @@ impl OidAllocator {
         true
     }
 
+    /// Release every named OID introduced after `baseline`, preserving all
+    /// pre-existing assignments and reusing only the released identifiers.
+    pub fn release_allocations_since(&mut self, baseline: &Self) -> usize {
+        let added: Vec<String> = self.names.keys()
+            .filter(|name| !baseline.names.contains_key(*name))
+            .cloned()
+            .collect();
+        let mut released = 0;
+        for name in added {
+            released += usize::from(self.release_named(&name));
+        }
+        released
+    }
+
     pub fn get(&self, name: &str) -> Option<u8> { self.names.get(name).copied() }
 
     pub fn count(&self) -> u8 { self.next as u8 }
@@ -386,6 +400,21 @@ mod tests {
             ("move_count".into(), Value::from(move_count)),
         ]);
         ConfigResponse::from_params(&params).unwrap()
+    }
+
+    #[test]
+    fn release_allocations_since_preserves_baseline_oids_and_releases_only_new_names() {
+        let mut allocator = OidAllocator::new();
+        allocator.allocate_named("heater").unwrap();
+        let baseline = allocator.clone();
+        allocator.allocate_named("fan").unwrap();
+        allocator.allocate_named("sensor").unwrap();
+
+        assert_eq!(allocator.release_allocations_since(&baseline), 2);
+        assert_eq!(allocator.get("heater"), Some(0));
+        assert_eq!(allocator.get("fan"), None);
+        assert_eq!(allocator.get("sensor"), None);
+        assert_eq!(allocator.count(), 1);
     }
 
     #[test]
