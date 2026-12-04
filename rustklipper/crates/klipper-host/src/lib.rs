@@ -110,6 +110,9 @@ pub struct PrinterRunBatch {
     pub mcu_handler_panics: usize,
     /// Number of decoded-message callbacks isolated after panicking.
     pub mcu_message_handler_panics: usize,
+    /// Number of malformed `analog_in_state` reports rejected during decoding.
+    /// A report is counted once even when several ADC OIDs subscribe to its MCU.
+    pub mcu_analog_in_decode_errors: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2942,7 +2945,7 @@ impl Printer {
         key.and_then(|key| handlers.remove(&key)).is_some()
     }
 
-    fn dispatch_mcu_analog_in(&self, events: &[McuSessionEvent]) -> usize {
+    fn dispatch_mcu_analog_in(&self, events: &[McuSessionEvent]) -> (usize, usize) {
         let handlers: Vec<_> = self.mcu_analog_in_handlers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2953,14 +2956,22 @@ impl Printer {
             ))
             .collect();
         let mut panics = 0;
+        let mut decode_errors = 0;
         for event in events {
+            let mut malformed_report = false;
             for (mcu, oid, report_clock, max_accumulated_value, handler) in &handlers {
                 if event.mcu != *mcu {
                     continue;
                 }
                 let report = match event.analog_in_report(*report_clock) {
                     Ok(Some(report)) if report.oid == *oid => report,
-                    _ => continue,
+                    Ok(_) => continue,
+                    Err(_) => {
+                        // Count a malformed wire report once per event, not
+                        // once per subscribed ADC object on the same MCU.
+                        malformed_report = true;
+                        continue;
+                    }
                 };
                 let scale = f64::from(*max_accumulated_value);
                 let readings: Vec<_> = report.samples.iter().map(|sample| McuAnalogInReading {
@@ -2974,8 +2985,11 @@ impl Printer {
                     panics += 1;
                 }
             }
+            if malformed_report {
+                decode_errors += 1;
+            }
         }
-        panics
+        (panics, decode_errors)
     }
 
     fn dispatch_mcu_messages(&self, events: &[McuSessionEvent]) -> usize {
@@ -3081,8 +3095,10 @@ impl Printer {
         mcu_startup_errors.extend(config_errors);
         let mcu_handler_panics = self.dispatch_mcu_events(&mcus.events);
         let mcu_message_handler_panics = self.dispatch_mcu_messages(&mcus.events);
-        let mcu_message_handler_panics = mcu_message_handler_panics
-            + self.dispatch_mcu_analog_in(&mcus.events);
+        let (mcu_analog_in_handler_panics, mcu_analog_in_decode_errors) =
+            self.dispatch_mcu_analog_in(&mcus.events);
+        let mcu_message_handler_panics =
+            mcu_message_handler_panics + mcu_analog_in_handler_panics;
         PrinterRunBatch {
             reactor_callbacks,
             exit_reason: self.exit_reason(),
@@ -3091,6 +3107,7 @@ impl Printer {
             mcu_startup_errors,
             mcu_handler_panics,
             mcu_message_handler_panics,
+            mcu_analog_in_decode_errors,
         }
     }
 
