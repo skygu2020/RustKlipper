@@ -6,6 +6,7 @@
 
 use thiserror::Error;
 use crate::mcu::{McuRegistry, McuRegistryError};
+use crate::mcu_config::{HostMcuConfigBuilder, McuPwmOutConfig, McuPwmOutKind};
 
 /// Klipper scales configured PID gains by this value internally.
 pub const PID_PARAM_BASE: f64 = 255.0;
@@ -127,6 +128,41 @@ pub struct HeaterOutputPin {
     pub queue_id: u64,
     pub oid: u8,
     pub pwm: HeaterPwmKind,
+}
+
+impl HeaterOutputPin {
+    /// Build a runtime output handle from the MCU builder's retained metadata.
+    /// The queue ID belongs to the live serial session and must be supplied by
+    /// the owner of that session; OID, PWM mode, and cycle are never guessed.
+    pub fn from_config(
+        mcu: impl Into<String>,
+        queue_id: u64,
+        config: McuPwmOutConfig,
+    ) -> Self {
+        let pwm = match config.kind {
+            McuPwmOutKind::Hardware { .. } => HeaterPwmKind::Hardware,
+            McuPwmOutKind::Software { cycle_ticks } => {
+                HeaterPwmKind::Software { cycle_ticks }
+            }
+        };
+        Self {
+            mcu: mcu.into(),
+            queue_id,
+            oid: config.oid,
+            pwm,
+        }
+    }
+
+    /// Resolve a named PWM object from one MCU's configuration snapshot.
+    pub fn from_builder(
+        mcu: impl Into<String>,
+        queue_id: u64,
+        builder: &HostMcuConfigBuilder,
+        object: &str,
+    ) -> Option<Self> {
+        let config = builder.pwm_out_config(object)?;
+        Some(Self::from_config(mcu, queue_id, config))
+    }
 }
 
 /// Failure while calculating or scheduling heater output.
