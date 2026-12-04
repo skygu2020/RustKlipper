@@ -197,14 +197,18 @@ impl GCodeCommand {
 /// Klipper treats a command as traditional when its first character is a
 /// letter and its second character is a digit (for example G1 or M105).
 pub fn is_traditional_command(command: &str) -> bool {
-    let command = command.trim();
-    let mut chars = command.chars();
-    let (Some(first), Some(second)) = (chars.next(), chars.next()) else {
-        return false;
-    };
-    first.is_ascii_alphabetic()
-        && second.is_ascii_digit()
-        && command.get(1..).is_some_and(|suffix| suffix.parse::<f64>().is_ok())
+    // Klipper examines only the first whitespace-delimited token and
+    // uppercases it before checking the numeric command suffix.
+    let command = command
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let bytes = command.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_uppercase()
+        && bytes[1].is_ascii_digit()
+        && command[1..].parse::<f64>().is_ok()
 }
 
 /// Parse one input line. Empty lines and comment-only lines return `None`.
@@ -225,9 +229,14 @@ pub fn parse_line(input: &str) -> Option<ParsedLine> {
     }
     parts.push(upper[cursor..].to_owned());
 
-    let (command, line_number) = if parts.len() >= 5 && parts[0].is_empty() && parts[1] == "N" {
-        let number = parts[2].trim().parse::<u32>().ok();
-        (parts[3..5].join("").trim().to_owned(), number)
+    let numbered_line = parts.first().is_some_and(String::is_empty)
+        && parts.get(1).is_some_and(|part| part == "N");
+    let (command, line_number) = if numbered_line {
+        // Klipper takes parts[3:5] even when a line contains only its N
+        // prefix and number; in that case the parsed command is empty.
+        let number = parts.get(2).and_then(|part| part.trim().parse::<u32>().ok());
+        let command = parts.iter().skip(3).take(2).map(String::as_str).collect::<String>();
+        (command.trim().to_owned(), number)
     } else {
         (parts.iter().take(3).map(String::as_str).collect::<Vec<_>>().join("").trim().to_owned(), None)
     };
@@ -320,6 +329,9 @@ mod tests {
         assert!(is_traditional_command("G1"));
         assert!(is_traditional_command("M105"));
         assert!(is_traditional_command("G1.1"));
+        assert!(is_traditional_command("g1"));
+        assert!(is_traditional_command("G1 X10"));
+        assert!(is_traditional_command("M117 Hello World"));
         assert!(!is_traditional_command("G"));
         assert!(!is_traditional_command("G1X"));
         assert!(!is_traditional_command("SET_HEATER_TEMPERATURE"));
@@ -341,6 +353,21 @@ mod tests {
         assert_eq!(parsed.line_number, Some(123));
         assert_eq!(parsed.command, "G1");
         assert_eq!(parsed.get("X"), Some("10"));
+    }
+
+    #[test]
+    fn numbered_prefix_without_a_command_matches_klipper_slicing() {
+        for line in ["N123", "N123 ", "N123 ; comment"] {
+            let parsed = parse_line(line).unwrap();
+            assert_eq!(parsed.command, "", "{line}");
+            assert_eq!(parsed.line_number, Some(123), "{line}");
+        }
+
+        // A non-numeric token after N is part of the prefix token, so it
+        // does not enter Klipper's numbered-line branch.
+        let malformed = parse_line("Nabc G1 X10").unwrap();
+        assert_eq!(malformed.command, "NABC");
+        assert_eq!(malformed.line_number, None);
     }
 
     #[test]
