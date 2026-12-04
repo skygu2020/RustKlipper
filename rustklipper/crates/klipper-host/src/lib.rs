@@ -3616,9 +3616,11 @@ mod tests {
             printer.gcode_help(),
             HashMap::from([
                 ("FIRMWARE_RESTART".to_owned(), "Restart firmware, host, and reload config".to_owned()),
+                ("HELP".to_owned(), "Report the list of available extended G-Code commands".to_owned()),
                 ("RESTART".to_owned(), "Reload config file and restart host software".to_owned()),
                 ("STATUS".to_owned(), "Report the printer status".to_owned()),
                 ("REPORT_STATUS".to_owned(), "Report status".to_owned()),
+                ("MOVE".to_owned(), "Move toolhead".to_owned()),
             ])
         );
 
@@ -3627,7 +3629,7 @@ mod tests {
             printer.registered_gcode_commands(),
             vec!["ECHO".to_owned(), "FIRMWARE_RESTART".to_owned(), "HELP".to_owned(), "M110".to_owned(), "M112".to_owned(), "M115".to_owned(), "MOVE".to_owned(), "REPORT_STATUS".to_owned(), "RESTART".to_owned(), "STATUS".to_owned()]
         );
-        assert_eq!(printer.gcode_help().len(), 5);
+        assert_eq!(printer.gcode_help().len(), 6);
     }
 
     #[test]
@@ -3913,7 +3915,9 @@ mod tests {
             .unwrap();
 
         let before_ready = printer.gcode_help();
-        assert!(!before_ready.contains_key("M999"));
+        // Klipper's API exposes every registered help entry, even when its
+        // handler is not active until the printer reaches Ready.
+        assert!(before_ready.contains_key("M999"));
         assert!(before_ready.contains_key("M998"));
         printer.set_ready();
         let ready = printer.gcode_help();
