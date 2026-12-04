@@ -1921,11 +1921,25 @@ impl ConfigUsageTracker {
     }
 
     /// Validate section and option names against registered objects and reads.
+    /// Returns the first validation error in source order for compatibility.
     pub fn validate(
         &self,
         config: &ConfigDocument,
         valid_sections: &[String],
     ) -> Result<(), ConfigValidationError> {
+        self.validate_all(config, valid_sections).into_iter().next().map_or(Ok(()), Err)
+    }
+
+    /// Collect every unknown section and option in deterministic config order.
+    ///
+    /// Sections not registered by a component are reported once and their
+    /// options are not inspected, matching the single-error validator's
+    /// section-first behavior. Autosave-generated options remain exempt.
+    pub fn validate_all(
+        &self,
+        config: &ConfigDocument,
+        valid_sections: &[String],
+    ) -> Vec<ConfigValidationError> {
         let mut valid: std::collections::HashSet<String> = valid_sections
             .iter()
             .map(|section| section.to_ascii_lowercase())
@@ -1939,12 +1953,14 @@ impl ConfigUsageTracker {
                 .map(|(section, _)| section.clone()),
         );
 
+        let mut errors = Vec::new();
         for section in config.sections() {
             let section_name = section.name.to_ascii_lowercase();
             if !valid.contains(&section_name) {
-                return Err(ConfigValidationError::UnknownSection {
+                errors.push(ConfigValidationError::UnknownSection {
                     section: section.name.clone(),
                 });
+                continue;
             }
             for option in section.options() {
                 let key = (section_name.clone(), option.name.clone());
@@ -1952,14 +1968,14 @@ impl ConfigUsageTracker {
                     continue;
                 }
                 if !used.contains(&key) {
-                    return Err(ConfigValidationError::UnknownOption {
+                    errors.push(ConfigValidationError::UnknownOption {
                         section: section.name.clone(),
                         option: option.name.clone(),
                     });
                 }
             }
         }
-        Ok(())
+        errors
     }
 
     /// Return every option that no component has read, preserving config order.
@@ -2013,6 +2029,61 @@ fn strip_inline_comment(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_all_reports_unknown_config_entries_in_source_order() {
+        let config = ConfigDocument::parse(
+            "[printer]\nknown = 1\nunknown_a = 2\nunknown_b = 3\n[unregistered]\nvalue = 4\n[stepper_x]\npin = PA0\nextra = 5\n",
+        ).unwrap();
+        let tracker = ConfigUsageTracker::new();
+        let printer = tracker.track_section(config.section("printer").unwrap());
+        let stepper = tracker.track_section(config.section("stepper_x").unwrap());
+        assert_eq!(printer.get_required("known").unwrap(), "1");
+        assert_eq!(stepper.get_required("pin").unwrap(), "PA0");
+
+        let valid_sections = vec!["printer".to_owned(), "stepper_x".to_owned()];
+        assert_eq!(
+            tracker.validate_all(&config, &valid_sections),
+            vec![
+                ConfigValidationError::UnknownOption {
+                    section: "printer".to_owned(), option: "unknown_a".to_owned(),
+                },
+                ConfigValidationError::UnknownOption {
+                    section: "printer".to_owned(), option: "unknown_b".to_owned(),
+                },
+                ConfigValidationError::UnknownSection {
+                    section: "unregistered".to_owned(),
+                },
+                ConfigValidationError::UnknownOption {
+                    section: "stepper_x".to_owned(), option: "extra".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(
+            tracker.validate(&config, &valid_sections),
+            Err(ConfigValidationError::UnknownOption {
+                section: "printer".to_owned(), option: "unknown_a".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn validate_all_keeps_registered_sections_and_autosave_exemptions() {
+        let mut config = ConfigDocument::parse(
+            "[printer]\nname = test\n[stepper_x]\npin = PA0\n",
+        ).unwrap();
+        let autosave = ConfigDocument::parse(
+            "[stepper_x]\nposition_endstop = 0\n",
+        ).unwrap();
+        config.merge_missing(autosave);
+        let tracker = ConfigUsageTracker::new();
+        let printer = tracker.track_section(config.section("printer").unwrap());
+        let stepper = tracker.track_section(config.section("stepper_x").unwrap());
+        printer.get_required("name").unwrap();
+        stepper.get_required("pin").unwrap();
+
+        assert!(tracker.validate_all(&config, &["PRINTER".to_owned(), "stepper_x".to_owned()]).is_empty());
+    }
 
     #[test]
     fn hash_comments_are_stripped_even_inside_quoted_values_like_klipper() {
