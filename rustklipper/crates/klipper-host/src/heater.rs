@@ -694,6 +694,27 @@ mod tests {
     }
 
     #[test]
+    fn heater_status_can_be_published_to_printer_registry() {
+        let printer = crate::Printer::new();
+        printer.register_status_object(
+            "heater_bed",
+            serde_json::json!({"temperature": null, "target": 0.0, "power": 0.0}),
+        ).unwrap();
+        let mut heater = HeaterController::new(
+            config(),
+            HeaterControlConfig::Watermark { max_delta: 2.0 },
+        ).unwrap();
+        heater.set_target(60.0).unwrap();
+        heater.update(1.0, 20.0).unwrap();
+        heater.publish_status(&printer, "heater_bed").unwrap();
+
+        let status = printer.lookup_object::<serde_json::Value>("heater_bed").unwrap();
+        assert_eq!(status["temperature"], 20.0);
+        assert_eq!(status["target"], 60.0);
+        assert_eq!(status["power"], 0.8);
+    }
+
+    #[test]
     fn heater_status_exposes_klipper_temperature_target_and_power() {
         let mut heater = HeaterController::new(
             config(),
