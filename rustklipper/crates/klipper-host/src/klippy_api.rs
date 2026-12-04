@@ -966,7 +966,7 @@ mod tests {
             "method": "panic"
         })).unwrap();
         assert_eq!(response["id"], 31);
-        assert_eq!(response["error"]["code"], -32000);
+        assert_eq!(response["error"]["error"], "WebRequestError");
         assert_eq!(response["error"]["message"], "API method handler panicked");
 
         // A notification still has no response, even when its handler panics.
