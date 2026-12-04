@@ -262,6 +262,14 @@ impl KlippyApiDispatcher {
             .insert(connection_id, info);
     }
 
+    /// Return the most recently reported client metadata for each active API connection.
+    ///
+    /// The connection identifier is stable for the lifetime of one stream-serving
+    /// invocation and is removed automatically on disconnect.
+    pub fn connected_client_info(&self) -> std::collections::HashMap<u64, Map<String, Value>> {
+        self.client_info.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
     fn client_info_for_connection(&self, connection_id: u64) -> Option<Map<String, Value>> {
         self.client_info.read().unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&connection_id).cloned()
