@@ -1585,6 +1585,8 @@ impl Printer {
         for command in commands {
             dispatcher.unregister_command(&command);
         }
+        drop(dispatcher);
+        self.notify_status_update("gcode");
         true
     }
 
